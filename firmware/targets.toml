@@ -1,0 +1,9 @@
+[esp32]
+repository = "Omni-Intel/omnibci-fw-esp32"
+idf = "v6.1.1"
+boards = { legacy = "OmniBCI-8CH", v1 = "EEG-8-V1" }
+
+[esp32-v2]
+repository = "Omni-Intel/omnibci-fw-esp32-v2"
+idf = "v6.1.1"
+boards = { v2 = "EEG-8-V2" }

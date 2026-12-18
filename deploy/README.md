@@ -33,6 +33,27 @@ systemctl --user enable --now omnibci-fw@esp32.service omnibci-fw@esp32-v2.servi
 | `esp32` | `Omni-Intel/omnibci-fw-esp32` | `omnibci-fw-esp32` |
 | `esp32-v2` | `Omni-Intel/omnibci-fw-esp32-v2` | `omnibci-fw-esp32-v2` |
 
+## 可选的 Actions 只读缓存
+
+网络较慢时，管理员可以预先下载固件工作流固定的官方 Action。Runner 按完整提交 SHA 查找归档，未命中时仍从 GitHub 下载。缓存只存放受信任的依赖，与编译作业的读写目录分开。格式参见 [Runner 的 ActionManager](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/ActionManager.cs#L1148-L1218)。
+
+以下命令在 Bash 中运行。将 `sha` 设为工作流中 `actions/checkout@` 之后的完整提交 ID。对 `upload-artifact` 使用它自己的提交 ID 重复操作。创建缓存目录后重启空闲的 Runner，使只读挂载生效。
+
+```bash
+set -eu
+action=checkout
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+dest="$HOME/.local/share/omnibci-fw-builder/actions/actions_$action"
+mkdir -p "$dest"
+tmp=$(mktemp "$dest/.download-XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+curl --fail --location --proto '=https' "https://codeload.github.com/actions/$action/tar.gz/$sha" -o "$tmp"
+gzip -t "$tmp"
+test "$(gzip -dc "$tmp" | git get-tar-commit-id)" = "$sha"
+chmod 400 "$tmp"
+mv "$tmp" "$dest/$sha.tar.gz"
+```
+
 ## 运维
 
 ```bash
@@ -44,6 +65,8 @@ base="$HOME/.local/share/omnibci-fw-builder"
 "$base/app/fw" history esp32-v2
 du -sh "$base"/*/archive "$base"/*/cache
 ```
+
+如需在终端直接调用 `fw`，确认 `~/.local/bin` 已在 PATH 中且没有同名命令，再执行 `ln -s "$base/app/fw" "$HOME/.local/bin/fw"`。
 
 GitHub 的仓库 Runner 页面应显示在线，日志应显示 `Listening for Jobs`。排队时先检查仓库标签、网络和服务状态。构建失败时查看 Actions 日志尾部和节点 `failed/` 目录。若上传失败，先在节点核对 `archive/` 中的已验证文件。修复网络后可从 Actions 重跑失败的任务。
 

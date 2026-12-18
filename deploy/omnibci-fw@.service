@@ -17,11 +17,13 @@ ExecStart=/usr/bin/env -i \
     LD_LIBRARY_PATH=%h/.local/share/omnibci-fw-builder/lib \
     OMNI_FW_ROOT=%h/.local/share/omnibci-fw-builder \
     OMNI_FW_PROJECT=%i \
+    ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=%h/.local/share/omnibci-fw-builder/actions \
     ACTIONS_RUNNER_HOOK_JOB_STARTED=%h/.local/share/omnibci-fw-builder/app/deploy/guard.sh \
     ./runsvc.sh
 Restart=always
 RestartSec=15s
-KillMode=mixed
+# Let the listener close its GitHub session even with PrivatePIDs enabled.
+KillMode=control-group
 TimeoutStopSec=5min
 UMask=0077
 
@@ -37,6 +39,7 @@ BindPaths=/dev/fuse
 BindPaths=%h/.local/share/omnibci-fw-builder/%i
 BindReadOnlyPaths=%h/.local/share/omnibci-fw-builder/app
 BindReadOnlyPaths=%h/.local/share/omnibci-fw-builder/lib
+BindReadOnlyPaths=-%h/.local/share/omnibci-fw-builder/actions
 BindReadOnlyPaths=/home/container/esp-idf_v6.1.1.sif
 TemporaryFileSystem=/run:ro
 InaccessiblePaths=-/mnt -/srv -/media

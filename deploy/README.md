@@ -54,6 +54,41 @@ chmod 400 "$tmp"
 mv "$tmp" "$dest/$sha.tar.gz"
 ```
 
+## 归档清理
+
+[清理程序](retention.py)读取标准安装目录内的归档。它用 `manifest.json` 的 `created_utc` 计算经过的完整天数，用构建时的 `ref` 选择保留期限。GitHub Actions 的保留期仍为 7 天。
+
+| CI 构建来源 | 节点保留期 |
+| --- | --- |
+| PR 和其他分支 | 30 天 |
+| `main`、`master` | 180 天 |
+| 标签 | 永久 |
+
+每个板型单独保护最近 10 次通过校验的 CI 构建，期限到了也保留。按构建时间从新到旧排列，同一运行的不同尝试分别计数。标签构建参与排序且始终保留。过期时只清理相应运行目录内的 `dist/` 和 `build.log`。构建器可能正在为同一提交准备新任务，因此保留提交目录。`local-` 构建、未知来源、异常归档、失败日志和缓存不参与清理。
+
+[用户定时器](omnibci-fw-retention.timer)每天按节点本地时间 03:15 调用[清理服务](omnibci-fw-retention.service)。关机期间错过的执行会在定时器重新启动后补跑。该服务只挂载两个项目的归档和只读程序文件，无需 GitHub 凭据。安装时使用服务账户，在干净且已审查的 Builder 提交上执行以下命令。
+
+```bash
+base="$HOME/.local/share/omnibci-fw-builder"
+units="$HOME/.config/systemd/user"
+install -d -m 700 "$base/maintenance" "$base"/esp32{,-v2}/archive
+install -m 600 deploy/retention.py "$base/maintenance/"
+git rev-parse HEAD > "$base/maintenance/REVISION"
+install -m 600 deploy/omnibci-fw-retention.{service,timer} "$units/"
+systemctl --user daemon-reload
+python3 -IB "$base/maintenance/retention.py"
+```
+
+默认只预览。核对各板型的保护数量和 `Would remove` 列表后再启用。手动启动服务或传入 `--apply` 会实际删除符合条件的归档。
+
+```bash
+systemctl --user enable --now omnibci-fw-retention.timer
+systemctl --user list-timers --all omnibci-fw-retention.timer
+journalctl --user -u omnibci-fw-retention.service -n 40
+```
+
+暂停后续清理用 `systemctl --user disable --now omnibci-fw-retention.timer`。更新构建器或清理程序前先暂停定时器，确认清理服务已退出。更新后重新预览并恢复定时器。清理程序独立安装，更新 `app` 时保持 `maintenance` 不变。
+
 ## 运维
 
 ```bash
@@ -72,4 +107,4 @@ GitHub 的仓库 Runner 页面应显示在线，日志应显示 `Listening for J
 
 更新时先确认两个 Runner 都空闲，停止服务，保留原始 `app` 和单元文件。检出已审查的提交，运行测试，再执行 `bash deploy/install.sh` 和 `systemctl --user start omnibci-fw@esp32{,-v2}.service`。核对 `app/REVISION`、两个 Runner 的在线状态和实际构建结果。回退时停服务、还原原始 `app` 和单元、执行 `systemctl --user daemon-reload` 后重新启动。无需重新注册。
 
-停用时用 `systemctl --user disable --now omnibci-fw@esp32{,-v2}.service` 停服务，并在各仓库 Runner 设置中注销。保留需要的产物。仅当同一账户没有其他常驻任务依赖 linger 时，才关闭该账户的 linger。
+停用节点时先停用归档清理定时器，再用 `systemctl --user disable --now omnibci-fw@esp32{,-v2}.service` 停服务，并在各仓库 Runner 设置中注销。保留需要的产物。仅当同一账户没有其他常驻任务依赖 linger 时，才关闭该账户的 linger。

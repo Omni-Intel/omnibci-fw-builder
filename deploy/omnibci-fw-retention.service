@@ -1,0 +1,29 @@
+[Unit]
+Description=Prune expired OmniBCI firmware archives
+
+[Service]
+Type=oneshot
+Environment=HOME=%h
+ExecStart=/usr/bin/python3 -IBu %h/.local/share/omnibci-fw-builder/maintenance/retention.py --apply
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+MemoryMax=512M
+LimitCORE=0
+
+NoNewPrivileges=yes
+PrivateUsers=yes
+PrivateTmp=yes
+PrivatePIDs=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=%h/.local/share/omnibci-fw-builder/maintenance
+BindReadOnlyPaths=%h/.local/share/omnibci-fw-builder/app/firmware
+BindPaths=%h/.local/share/omnibci-fw-builder/esp32/archive
+BindPaths=%h/.local/share/omnibci-fw-builder/esp32-v2/archive
+TemporaryFileSystem=/run:ro
+InaccessiblePaths=-/mnt -/srv -/media
+RestrictSUIDSGID=yes

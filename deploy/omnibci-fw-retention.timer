@@ -1,0 +1,10 @@
+[Unit]
+Description=Check OmniBCI firmware retention every day
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

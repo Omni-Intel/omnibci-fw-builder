@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .artifacts import checksum, package
 from .ci import job_project, slot
+from .github import snapshot
 from .publish import publish
 from .projects import Project, export, resolve
 
@@ -111,8 +112,8 @@ def build(
     if ci:
         if os.environ["GITHUB_REPOSITORY"] != project.repository or os.environ["GITHUB_SHA"] != commit:
             raise ValueError("CI commit or repository mismatch")
-        if resolve(repo, "HEAD") != commit or job_project() != project:
-            raise ValueError("Wrong checkout or runner")
+        if job_project() != project:
+            raise ValueError("Wrong project for runner")
         parent_cache = Path(os.environ["OMNI_FW_ROOT"]) / "cache" / slot() / project.name
         run = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
         if not re.fullmatch(r"\d+-\d+", run):
@@ -129,7 +130,10 @@ def build(
     print(f"Building {project.repository}@{commit} for {board} with {image.name}", flush=True)
     with tempfile.TemporaryDirectory(dir=state) as work:
         tmp = Path(work)
-        export(repo, commit, tmp / "src")
+        if ci:
+            snapshot(project, commit, tmp / "src", os.environ.pop("OMNI_GITHUB_TOKEN"))
+        else:
+            export(repo, commit, tmp / "src")
         version = project.version(lambda name: (tmp / "src" / name).read_text(encoding="utf-8"))
         metadata = {
             "commit": commit,

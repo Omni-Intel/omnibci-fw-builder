@@ -4,8 +4,10 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
+from .github import snapshot, tag_matches
 from .projects import PROJECTS, Project, git, resolve
 
 
@@ -68,9 +70,16 @@ def guard(*, completed: bool = False) -> None:
         (root / "runner" / "_work" / repo / repo).mkdir(parents=True, exist_ok=True)
 
 
-def gate(project: Project, repo: Path, event: str, ref_type: str, sha: str) -> bool:
+def gate(project: Project, repo: Path | None, event: str, ref_type: str, sha: str) -> bool:
     if event != "push" or ref_type != "branch":
         return True
+    if repo is None:
+        token = os.environ.pop("OMNI_GITHUB_TOKEN")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            snapshot(project, sha, src, token)
+            version = project.version(lambda name: (src / name).read_text(encoding="utf-8"))
+        return not tag_matches(project, "v" + version.removeprefix("V"), sha, token)
     if resolve(repo, "HEAD") != sha:
         raise ValueError("Gate checkout does not match the pushed commit")
     version = project.version(lambda path: git(repo, "show", f"{sha}:{path}"))
@@ -83,7 +92,7 @@ def emit_gate(project: Project, board: str) -> None:
     boards = project.select(board)
     run = gate(
         project,
-        Path.cwd(),
+        None,
         os.environ["GITHUB_EVENT_NAME"],
         os.environ["GITHUB_REF_TYPE"],
         os.environ["GITHUB_SHA"],

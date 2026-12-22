@@ -20,7 +20,7 @@ runs-on:
 
 ## 准备与安装
 
-在 Linux x86-64 上准备 systemd 257+、用户命名空间、FUSE、Apptainer、Git、Python 3.12+、Bash、GNU coreutils、tar、gzip、rsync 和 runuser。节点需要通过 HTTPS 访问 GitHub、Actions 和产物存储。编译容器禁用外网。
+在 Linux x86-64 上准备 systemd 257+、用户命名空间、FUSE、Apptainer、Git、Python 3.12+、Bash、GNU coreutils、tar、gzip、rsync 和 runuser。节点需要通过 HTTPS 访问 GitHub API、codeload.github.com、Actions 和产物存储。只读任务令牌仅供 API 读取仓库，签名下载地址不会携带 API 认证头，编译容器不接收令牌。编译容器禁用外网。
 
 - 准备 `esp-idf_v6.1.1.sif` 和独立核对的 SHA-256。升级版本时同步调整项目清单、安装脚本、服务模板和工作流标签。
 - 准备管理员控制的依赖目录 `$deps`，其中 `lib/` 和 `actions/` 可为空。openSUSE 缺少 ICU 时，使用 `zypper download` 获取匹配的 libicu77 和 libicu77-ledata，用 `rpm -K` 验签后将真实库文件和 icudt77l.dat 提取至 lib/。可将固定版本的官方 Action 包存放到 `actions/actions_checkout/<提交>.tar.gz` 和 `actions/actions_upload-artifact/<提交>.tar.gz`。

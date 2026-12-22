@@ -52,7 +52,7 @@ def execute(args: argparse.Namespace) -> None:
         boards = project.select(args.board)
         if args.ci and len(boards) != 1:
             raise ValueError("CI requires one board per job")
-        commit = resolve(args.repo, args.ref)
+        commit = args.ref if args.ci else resolve(args.repo, args.ref)
         for board in boards:
             dist = build(project, board, args.repo, commit, state, args.images.resolve(), args.ci)
             if args.ci:

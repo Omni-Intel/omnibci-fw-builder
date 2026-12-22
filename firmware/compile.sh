@@ -11,7 +11,12 @@ python -B -m unittest discover -s tests -p 'test_*.py'
 
 case "$board" in
     legacy|v1)
-        python -B tools/build.py --board "$board" --build-root /build
+        entry=build.py
+        # Older firmware revisions kept the build entry point under tools/.
+        if [[ ! -f "$entry" && -f tools/build.py ]]; then
+            entry=tools/build.py
+        fi
+        python -B "$entry" --board "$board" --build-root /build
         ;;
     v2)
         idf.py -B /build/v2 -D IDF_TARGET=esp32c3 -D SDKCONFIG=/build/v2/sdkconfig \

@@ -33,6 +33,14 @@ class LifetimeTests(unittest.TestCase):
             self.assertEqual(prune.call_count, count * 2)
             self.assertTrue(all(call.args[-1] for call in prune.call_args_list[count:]))
 
+    def test_service_scans_explicit_state_directory(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, OMNI_FW_ROOT=root):
+            with patch("deploy.retention.prune_board") as prune, patch("sys.argv", ["retention.py"]):
+                with redirect_stdout(io.StringIO()):
+                    main()
+            self.assertTrue(prune.called)
+            self.assertEqual({call.args[0] for call in prune.call_args_list}, {Path(root)})
+
     def test_only_exact_primary_branches_get_180_days(self):
         for name in ("main", "master"):
             self.assertEqual(lifetime(f"refs/heads/{name}"), timedelta(days=180))

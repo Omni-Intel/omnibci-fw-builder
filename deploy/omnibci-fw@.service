@@ -1,33 +1,35 @@
 [Unit]
 Description=OmniBCI private Actions runner (%i)
 After=network-online.target
+Wants=network-online.target
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
 [Service]
 Type=simple
-WorkingDirectory=%h/.local/share/omnibci-fw-builder/%i/runner
-ExecStartPre=/usr/bin/test -x %h/.local/share/omnibci-fw-builder/app/fw
+User=github-runner
+Group=github-runner
+WorkingDirectory=/var/lib/github-runner/%i/runner
+ExecStartPre=/usr/bin/test -x /var/lib/github-runner/app/fw
 ExecStartPre=/usr/bin/test ! -e /run/docker.sock
-ExecStartPre=/usr/bin/test ! -e %h/.ssh
+ExecStartPre=/usr/bin/test ! -e /var/lib/github-runner/.ssh
+ExecStartPre=/usr/bin/test -r /home/container/esp-idf_v6.1.1.sif
 ExecStart=/usr/bin/env -i \
     PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
-    HOME=%h/.local/share/omnibci-fw-builder/%i/home \
-    ICU_DATA=%h/.local/share/omnibci-fw-builder/lib \
-    LD_LIBRARY_PATH=%h/.local/share/omnibci-fw-builder/lib \
-    OMNI_FW_ROOT=%h/.local/share/omnibci-fw-builder \
+    HOME=/var/lib/github-runner/%i/home \
+    ICU_DATA=/opt/omnibci-fw-builder/lib \
+    LD_LIBRARY_PATH=/opt/omnibci-fw-builder/lib \
+    OMNI_FW_ROOT=/var/lib/github-runner \
     OMNI_FW_PROJECT=%i \
-    ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=%h/.local/share/omnibci-fw-builder/actions \
-    ACTIONS_RUNNER_HOOK_JOB_STARTED=%h/.local/share/omnibci-fw-builder/app/deploy/guard.sh \
+    ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/omnibci-fw-builder/actions \
+    ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/omnibci-fw-builder/app/deploy/guard.sh \
     ./runsvc.sh
 Restart=always
 RestartSec=15s
-# Let the listener close its GitHub session even with PrivatePIDs enabled.
 KillMode=control-group
 TimeoutStopSec=5min
 UMask=0077
 
-# The repository runner sees only its own instance, the CLI and the SDK.
 NoNewPrivileges=yes
 PrivateUsers=yes
 ProtectSystem=strict
@@ -35,13 +37,13 @@ ProtectHome=tmpfs
 PrivateTmp=yes
 PrivatePIDs=yes
 PrivateDevices=yes
+DeviceAllow=/dev/fuse rw
 BindPaths=/dev/fuse
-BindPaths=%h/.local/share/omnibci-fw-builder/%i
-BindReadOnlyPaths=%h/.local/share/omnibci-fw-builder/app
-BindReadOnlyPaths=%h/.local/share/omnibci-fw-builder/lib
-BindReadOnlyPaths=-%h/.local/share/omnibci-fw-builder/actions
-BindReadOnlyPaths=/home/container/esp-idf_v6.1.1.sif
-TemporaryFileSystem=/run:ro
+# Mask both projects before exposing just this instance and the workflow CLI.
+TemporaryFileSystem=/var/lib/github-runner:ro /run:ro
+BindPaths=/var/lib/github-runner/%i
+BindReadOnlyPaths=/opt/omnibci-fw-builder/app:/var/lib/github-runner/app
+BindReadOnlyPaths=/opt/omnibci-ci/images/esp-idf_v6.1.1.sif:/home/container/esp-idf_v6.1.1.sif
 InaccessiblePaths=-/mnt -/srv -/media
 RestrictSUIDSGID=yes
 LimitCORE=0
@@ -50,4 +52,4 @@ MemoryMax=16G
 TasksMax=768
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

@@ -13,8 +13,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 if __name__ == "__main__":
-    # The timer runs this file separately from the read-only installed builder.
-    sys.path.insert(0, str(Path.home() / ".local/share/omnibci-fw-builder/app"))
+    # Import only from the installed builder when invoked with python -I.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from firmware.artifacts import read_file, verify
 from firmware.projects import PROJECTS, Project
@@ -186,7 +186,7 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true", help="remove expired builds after verification")
     args = parser.parse_args()
     now = datetime.now(UTC)
-    root = Path.home() / ".local/share/omnibci-fw-builder"
+    root = Path(os.getenv("OMNI_FW_ROOT", "~/.local/share/omnibci-fw-builder")).expanduser()
     print("Applying archive retention" if args.apply else "Preview only. No files will be removed.")
     for project in PROJECTS.values():
         for board in project.boards:

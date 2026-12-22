@@ -1,21 +1,62 @@
 #!/bin/bash
-# Install the reviewed commit locally. Runner registration is a separate step.
+# Install a trusted source bundle. This never starts or replaces live runners.
 set -euo pipefail
-umask 077
+umask 022
+[[ $EUID == 0 ]] || { echo "Run as root" >&2; exit 1; }
+image=$(realpath "${1:?Supply the ESP-IDF SIF}")
+expected=${2:?Supply its trusted SHA-256}
+deps=$(realpath "${3:?Supply a directory containing lib/ and actions/}")
 cd "$(dirname "$0")/.."
-base="$HOME/.local/share/omnibci-fw-builder"
-unit="$HOME/.config/systemd/user"
-mkdir -p "$base/lib" "$unit"
-stage=$(mktemp -d "$base/install-XXXXXXXX")
+base=/opt/omnibci-fw-builder
+images=/opt/omnibci-ci/images
+sif=esp-idf_v6.1.1.sif
+[[ $(basename "$image") == "$sif" && $expected =~ ^[a-f0-9]{64}$ ]]
+[[ -f REVISION && $(<REVISION) =~ ^[a-f0-9]{40}$ ]] || { echo "Missing source bundle REVISION" >&2; exit 1; }
+[[ -d $deps/lib && -d $deps/actions ]]
+for unit in omnibci-fw@esp32.service omnibci-fw@esp32-v2.service omnibci-fw-retention.{service,timer}; do
+    if [[ $(systemctl show "$unit" -p ActiveState --value) != @(inactive|failed) ]]; then
+        echo "Stop $unit before updating" >&2
+        exit 1
+    fi
+done
+bash deploy/account.sh
+install -d -m 0755 "$base" "$images"
+stage=$(mktemp -d "$base/.install-XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-commit=$(git rev-parse --verify HEAD)
-git archive "$commit" fw firmware deploy | tar -xC "$stage"
-echo "$commit" >"$stage/REVISION"
-"$stage/fw" list
-if [[ -e "$base/app" ]]; then
-    echo "Stop the runners and move $base/app aside before upgrading." >&2
-    exit 1
-fi
-mv "$stage" "$base/app"
-install -m 600 "$base/app/deploy/omnibci-fw@.service" "$unit/"
-systemctl --user daemon-reload
+mkdir -m 0755 "$stage"/{app,app/firmware,app/deploy,actions,lib}
+install -m 0755 fw "$stage/app/"
+install -m 0644 REVISION "$stage/app/"
+install -m 0644 firmware/*.{py,toml,sh} "$stage/app/firmware/"
+install -m 0755 deploy/{guard,register}.sh "$stage/app/deploy/"
+install -m 0644 deploy/retention.py "$stage/app/deploy/"
+# Copy regular data only. Recreate the ICU SONAMEs without following links.
+for file in "$deps"/lib/{libicu*.so.*,icudt*l.dat}; do
+    [[ -f $file && ! -L $file ]] || continue
+    name=$(basename "$file")
+    install -m 0644 "$file" "$stage/lib/$name"
+    if [[ $name =~ ^(libicu[a-z0-9]+\.so\.[0-9]+)\.[0-9]+$ ]]; then
+        ln -s "$name" "$stage/lib/${BASH_REMATCH[1]}"
+    fi
+done
+for action in checkout upload-artifact; do
+    dest="actions_$action"
+    for file in "$deps/actions/$dest"/*.tar.gz; do
+        [[ -f $file && ! -L $file ]] || continue
+        name=$(basename "$file")
+        [[ $name =~ ^[a-f0-9]{40}\.tar\.gz$ ]]
+        [[ $(gzip -dc "$file" | git get-tar-commit-id) == "${name%.tar.gz}" ]]
+        install -Dm 0644 "$file" "$stage/actions/$dest/$name"
+    done
+done
+cp --reflink=auto "$image" "$stage/$sif"
+chmod 0444 "$stage/$sif"
+echo "$expected  $stage/$sif" | sha256sum -c -
+mv -fT "$stage/$sif" "$images/$sif"
+for part in app lib actions; do
+    if [[ -e $base/$part ]]; then mv -T "$base/$part" "$stage/old-$part"; fi
+    mv -T "$stage/$part" "$base/$part"
+done
+install -m 0644 deploy/omnibci-fw{@.service,-retention.service,-retention.timer} /etc/systemd/system/
+systemctl daemon-reload
+systemd-analyze verify omnibci-fw@esp32.service omnibci-fw@esp32-v2.service omnibci-fw-retention.timer
+runuser -u github-runner -- "$base/app/fw" list

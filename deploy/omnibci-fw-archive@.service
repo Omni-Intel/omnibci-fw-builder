@@ -21,5 +21,5 @@ ProtectHome=yes
 ProtectSystem=strict
 TemporaryFileSystem=/var/lib/github-runner:ro /run:ro
 BindPaths=/var/lib/github-runner/projects
-InaccessiblePaths=-/mnt -/srv -/media
+InaccessiblePaths=-/opt/omnibci-ci/keys -/mnt -/srv -/media
 LimitCORE=0

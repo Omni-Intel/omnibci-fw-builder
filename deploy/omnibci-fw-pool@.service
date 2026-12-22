@@ -47,6 +47,7 @@ BindPaths=/dev/fuse
 TemporaryFileSystem=/var/lib/github-runner:ro /run:ro
 BindPaths=/var/lib/github-runner/runners/%i /var/lib/github-runner/cache/%i
 BindReadOnlyPaths=/run/omnibci-fw-archive.sock
+BindReadOnlyPaths=/opt/omnibci-ci/keys/development
 BindReadOnlyPaths=/opt/omnibci-fw-builder/pool/app:/var/lib/github-runner/app
 BindReadOnlyPaths=/opt/omnibci-ci/images/esp-idf_v6.1.1.sif:/home/container/esp-idf_v6.1.1.sif
 BindReadOnlyPaths=/opt/omnibci-ci/images/ncs_v3.4.1.sif:/home/container/ncs_v3.4.1.sif

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from deploy.retention import inspect_run, verified_files
 from .projects import PROJECTS
+from .ncs_bundle import NCS_LOG
 
 SOCKET = "/run/omnibci-fw-archive.sock"
 MAX_FILE = 32 << 20
@@ -42,12 +43,11 @@ def receive(stream, root: Path) -> None:
         raise ValueError("Missing archive header")
     name, board, commit, run, files = json.loads(header)
     project = PROJECTS[name]
-    if project.ncs:
-        raise ValueError("Test-signed firmware must not enter the archive")
     if (board not in project.boards or not re.fullmatch("[0-9a-f]{40}", commit)
             or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", run)):
         raise ValueError("Invalid archive destination")
-    if len(files) not in (1, 6, 7) or files[0][0] != "build.log":
+    allowed_counts = (4,) if project.ncs else (1, 6, 7)
+    if len(files) not in allowed_counts or files[0][0] != "build.log":
         raise ValueError("Invalid archive contents")
     failed = len(files) == 1
     state = root / name
@@ -69,6 +69,8 @@ def receive(stream, root: Path) -> None:
                 out.write(chunk)
         if stream.read(1):
             raise ValueError("Unexpected trailing data")
+        if project.ncs and (path / "build.log").read_bytes() != NCS_LOG:
+            raise ValueError("Unexpected NCS log")
         if failed:
             os.link(path / "build.log", base / f"{run}.log")
         else:

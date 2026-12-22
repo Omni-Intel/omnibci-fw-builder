@@ -42,3 +42,6 @@ fi
 [[ -z $(find "$hal" \( ! -user root -o -perm /022 -o -type l \) -print -quit) ]]
 echo "$expected  $dest" | sha256sum -c -
 echo "STM32 HAL $pin"
+if [[ $# == 4 ]]; then
+    sudo bash "$(dirname "$0")/development-keys.sh" "$(realpath "$4")"
+fi

@@ -56,11 +56,16 @@ def execute(args: argparse.Namespace) -> None:
         for board in boards:
             dist = build(project, board, args.repo, commit, state, args.images.resolve(), args.ci,
                          hal=args.hal.resolve())
-            if args.ci and dist is not None:
+            if args.ci:
                 with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
                     print(f"dist={dist}", file=out)
                 version = json.loads((dist / "manifest.json").read_text())["version"]
                 with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+                    if project.ncs:
+                        print(f"**NCS {project.ncs}** · {version} · {slot()}\n\n"
+                              f"Commit {commit}\n\nDevelopment keys · 8 images · 4 verified MCUboot "
+                              "signatures. No hardware tests.", file=summary)
+                        continue
                     print(f"**{project.boards[board]}** · {version} · ESP-IDF {project.idf}", file=summary)
                     print(
                         f"\nCommit {commit}\n\nUnsigned development build. No hardware tests.", file=summary

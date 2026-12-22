@@ -20,13 +20,15 @@ runs-on:
 
 ## 准备与安装
 
-在 Linux x86-64 上准备 systemd 257+、用户命名空间、FUSE、Apptainer、Git、Python 3.12+、Bash、GNU coreutils、tar、gzip、rsync 和 runuser。节点需要通过 HTTPS 访问 GitHub API、codeload.github.com、Actions 和产物存储。只读任务令牌仅供 API 读取仓库，签名下载地址不会携带 API 认证头，编译容器不接收令牌。编译容器禁用外网。
+在 Linux x86-64 上准备 systemd 257+、用户命名空间、FUSE、Apptainer、Git、Python 3.12+、OpenSSL 3、Bash、GNU coreutils、tar、gzip、rsync 和 runuser。节点需要通过 HTTPS 访问 GitHub API、codeload.github.com、Actions 和产物存储。只读任务令牌仅供 API 读取仓库，签名下载地址不会携带 API 认证头，编译容器不接收令牌。编译容器禁用外网。
 
 - 准备 `esp-idf_v6.1.1.sif` 和独立核对的 SHA-256。升级版本时同步调整项目清单、安装脚本、服务模板和工作流标签。
 - 准备管理员控制的依赖目录 `$deps`，其中 `lib/` 和 `actions/` 可为空。openSUSE 缺少 ICU 时，使用 `zypper download` 获取匹配的 libicu77 和 libicu77-ledata，用 `rpm -K` 验签后将真实库文件和 icudt77l.dat 提取至 lib/。可将固定版本的官方 Action 包存放到 `actions/actions_checkout/<提交>.tar.gz` 和 `actions/actions_upload-artifact/<提交>.tar.gz`。
 - 从 GitHub 的组织 Runner 页面核对 Linux x64 安装包和 SHA-256。以下命令使用 Bash，变量分别指定可信的绝对路径和校验值。
 
-先准备 NCS。管理员用普通账户执行 [prepare-ncs.sh](prepare-ncs.sh)，通过 sudo 安装已核对 SHA-256 的独立只读 SIF 和固定提交的 HAL Git 副本。参数依次为 `ncs_v3.4.1.sif`、可信 SHA-256、可信的本地 HAL 仓库目录。脚本不覆盖已有副本。HAL 锁定提交须与固件仓库的 `NCS_REVISIONS.json` 一致。不要复制生产密钥。
+先准备 NCS。管理员用普通账户执行 [prepare-ncs.sh](prepare-ncs.sh)，通过 sudo 安装已核对 SHA-256 的独立只读 SIF 和固定提交的 HAL Git 副本。参数依次为 `ncs_v3.4.1.sif`、可信 SHA-256、可信的本地 HAL 仓库目录。脚本不覆盖已有副本。HAL 锁定提交须与固件仓库的 `NCS_REVISIONS.json` 一致。仅使用开发密钥。三个仓库共用同一 UID，任一工作流都可能读取宿主机密钥。只读挂载仅防止改写。授权新成员、引入第三方工作流或变更信任范围前需重新评估。
+
+先执行 `account.sh` 建立系统组。第四个参数 `$dev_keys` 指向管理员持有的源目录，包含 `stm32-signing.pem`、`e73-signing.pem` 和 `dongle-signing.pem`。已有 SIF 与 HAL 的节点可以单独运行 `sudo bash "$stage/deploy/development-keys.sh" "$dev_keys"`。脚本按 [固定公钥指纹](../firmware/ncs.py) 校验后一次安装，不覆盖已有副本。用 `--check` 代替路径可复查。指纹为 DER SubjectPublicKeyInfo 的 SHA-256，替换密钥前需评估已部署 MCUboot 的信任关系及历史包验签。
 
 从审查过的 Git 提交导出。安装会拒绝覆盖正在工作的池。原仓库级实例可以继续运行，迁移期间使用相同的 ESP-IDF 镜像。
 
@@ -36,7 +38,8 @@ python3 -B -m unittest discover -s tests
 stage=$(mktemp -d)
 git archive HEAD fw firmware deploy | tar -xC "$stage"
 git rev-parse HEAD > "$stage/REVISION"
-bash "$stage/deploy/prepare-ncs.sh" "$ncs_image" "$ncs_sha256" "$hal_repo"
+sudo bash "$stage/deploy/account.sh"
+bash "$stage/deploy/prepare-ncs.sh" "$ncs_image" "$ncs_sha256" "$hal_repo" "$dev_keys"
 sudo bash "$stage/deploy/install.sh" "$image" "$image_sha256" "$deps"
 sudo systemctl enable --now omnibci-fw-archive.socket
 ```
@@ -57,7 +60,7 @@ done
 
 扩容时先执行 `sudo bash "$stage/deploy/account.sh" tr-fw-03`，再单独注册和启动新实例。脚本拒绝覆盖已存在的 Runner 目录。仅在确认同名实例已经离线且应当替换时追加 `--replace`。
 
-更新现有节点时，先按文末升级流程更新 Builder 和服务，确认每个实例都能读取两份 SIF 及 HAL，再在 GitHub 中为这两个实例追加 `ncs-3-4-1` 标签并授权 STM32 仓库。保留原有 ESP-IDF 标签。STM32 仅在任务临时目录编译，成功摘要见 Actions，无固件归档。
+更新现有节点时，先按文末升级流程更新 Builder 和服务，确认每个实例都能读取两份 SIF 及 HAL，再在 GitHub 中为这两个实例追加 `ncs-3-4-1` 标签并授权 STM32 仓库。保留原有 ESP-IDF 标签。先部署 Builder 再启用固件工作流上传。Actions 保留开发包 7 天。
 
 ## 目录与归档
 
@@ -65,12 +68,13 @@ done
 | --- | --- |
 | `/opt/omnibci-fw-builder/pool/{app,lib,actions}` | root 维护的构建程序、依赖和 Action 缓存 |
 | `/opt/omnibci-ci/images` | root 维护的镜像，服务只读挂载 ESP-IDF 和 NCS SIF |
+| `/opt/omnibci-ci/keys/development` | root:github-runner，目录 0750、文件 0440，仅 NCS 容器挂载为 `/keys:ro` |
 | `/opt/omnibci-ci/hal_stm32` | 固定提交的只读 HAL，保留独立 Git 元数据 |
 | `/var/lib/github-runner/runners/<实例>` | Runner 凭据、检出目录、临时 HOME 和 jobs |
 | `/var/lib/github-runner/cache/<实例>/<项目>/<板型>` | 并发任务独立使用的编译缓存 |
 | `/var/lib/github-runner/projects/<项目>/{archive,failed}` | 归档服务和定时清理服务使用的持久数据 |
 
-Runner 只能挂载自身实例与缓存。构建成功后，通过本机 Unix 套接字传送已校验文件。独立的[归档进程](../firmware/publish.py)限制文件大小和路径，复查清单、固件及校验值后在同一文件系统内原子发布，拒绝覆盖已有运行。收到成功确认后，工作流从实例内的临时副本上传 GitHub。失败日志单独保存。归档服务异常时查看 `journalctl -u 'omnibci-fw-archive@*'`。
+Runner 只能挂载自身实例与缓存。构建成功后，通过本机 Unix 套接字传送已校验文件。独立的[归档进程](../firmware/publish.py)限制文件大小和路径，复查清单、固件及校验值后在同一文件系统内原子发布，拒绝覆盖已有运行。收到成功确认后，工作流从实例内的临时副本上传 GitHub。ESP32 失败日志单独保存。NCS 成功时只保存固定验签摘要和三份文件（开发包、清单、校验值），失败时不保留原始日志。归档和留存服务无法读取私钥，使用固定指纹、公钥和 OpenSSL 复核四份升级签名。归档服务异常时查看 `journalctl -u 'omnibci-fw-archive@*'`。
 
 ## 切换与回退
 
@@ -93,6 +97,7 @@ root=/var/lib/github-runner/projects
 app=/opt/omnibci-fw-builder/pool/app
 sudo -u github-runner env OMNI_FW_ROOT="$root" "$app/fw" history esp32
 sudo -u github-runner env OMNI_FW_ROOT="$root" "$app/fw" history esp32-v2
+sudo -u github-runner env OMNI_FW_ROOT="$root" "$app/fw" history stm32
 sudo -u github-runner env OMNI_FW_ROOT="$root" python3 -IB "$app/deploy/retention.py"
 sudo bash "$stage/deploy/activate-retention.sh"
 systemctl list-timers omnibci-fw-retention.timer

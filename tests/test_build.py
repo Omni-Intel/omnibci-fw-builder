@@ -59,3 +59,15 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(command[command.index("--network") + 1], "none")
             self.assertIn(f"{self.root}/src:/src:ro", command)
             self.assertEqual(command[-2:], ["v1", "1.0.0"])
+            self.assertFalse(any("/keys" in str(arg) for arg in command))
+
+    @unittest.skipIf(os.name == "nt", "Apptainer uses Linux bind paths")
+    def test_ncs_read_only_keys(self):
+        (self.root / "hal/.git").mkdir(parents=True)
+        with patch("firmware.build.subprocess.Popen") as process:
+            process.return_value.__enter__.return_value.wait.return_value = 0
+            compile_board(self.image, self.root, self.root / "cache", "release", "version",
+                          self.root / "log", hal=self.root / "hal")
+            command = process.call_args.args[0]
+            self.assertIn("/opt/omnibci-ci/keys/development:/keys:ro", command)
+            self.assertEqual(command[command.index("--network") + 1], "none")

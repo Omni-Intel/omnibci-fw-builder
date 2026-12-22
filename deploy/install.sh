@@ -27,6 +27,7 @@ for unit in omnibci-fw-archive.socket; do
     fi
 done
 bash deploy/account.sh
+bash deploy/development-keys.sh --check
 install -d -m 0755 "$base" "$images"
 stage=$(mktemp -d "$base/.install-XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

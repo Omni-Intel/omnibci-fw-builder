@@ -138,6 +138,10 @@ def verify(dist: Path) -> dict:
     board = manifest["board"]
     if project.boards[board] != manifest["device"] or project.repository != manifest["repository"]:
         raise ValueError("Device or repository mismatch")
+    if project.ncs:
+        from .ncs_bundle import verify_ncs
+        verify_ncs(dist, manifest)
+        return manifest
     files = {}
     for kind, entry in manifest["artifacts"].items():
         data = read_file(dist, entry["file"])

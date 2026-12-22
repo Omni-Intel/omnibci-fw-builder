@@ -63,11 +63,11 @@ def inspect_run(path: Path, project: Project, board: str, now: datetime) -> Buil
         or data["board"] != board
         or data["commit"] != path.parent.name
         or data["run"] != path.name
-        or data["signed"] is not False
+        or data["signed"] is not bool(project.ncs)
         or not isinstance(data["version"], str)
         or not isinstance(data["artifacts"], dict)
     ):
-        raise ValueError("Manifest does not match the unsigned CI archive")
+        raise ValueError("Manifest does not match the CI archive")
     created = datetime.fromisoformat(data["created_utc"])
     if created.utcoffset() != timedelta(0) or created > now:
         raise ValueError("Invalid UTC build time")
@@ -88,6 +88,8 @@ def verified_files(build: Build) -> set[str]:
         raise ValueError("Unexpected bundle contents")
     manifest = verify(dist)
     outputs = manifest["artifacts"]
+    if PROJECTS[manifest["project"]].ncs:
+        return {outputs["release"]["file"], "manifest.json", "SHA256SUMS"}
     kinds = {"factory", "ota", "symbols"}
     if manifest["board"] != "v2":
         kinds.add("board_manifest")

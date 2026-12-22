@@ -1,6 +1,6 @@
 # OmniBCI Firmware Builder
 
-在 Linux 上按 Git 提交编译 ESP32-C3 和 STM32 系列固件。构建器在无外网的 Apptainer 容器中运行。ESP32 开发包通过校验后归档并提供下载，STM32 只提供 CI 验证摘要。
+在 Linux 上按 Git 提交编译 ESP32-C3 和 STM32 系列固件。构建器在无外网的 Apptainer 容器中运行。ESP32 和 STM32 开发包通过校验后归档并提供下载。
 
 | 项目 | 固件仓库 | 板型 | 设备 |
 | --- | --- | --- | --- |
@@ -24,15 +24,17 @@
 | `*-manifest.json` | Legacy 和 V1 的固件仓库原始清单 |
 | `SHA256SUMS` | 对解压后的文件执行 `sha256sum -c SHA256SUMS` |
 
-## STM32 编译验证
+## STM32 开发固件
 
-使用 [NCS v3.4.1 镜像和配套 HAL](deploy/README.md#准备与安装)。本地可以指定镜像目录和独立 HAL 检出目录。
+使用 [NCS v3.4.1 镜像和配套 HAL](deploy/README.md#准备与安装)。先按部署说明准备开发密钥，确保本地账户有读取权限。只编译可信提交，容器内的代码可以读取这三把密钥。
 
 ```bash
 ./fw build stm32 --repo ../omnibci-fw-stm32 --images ./images --hal /opt/omnibci-ci/hal_stm32
 ```
 
-[验证程序](firmware/ncs.py)为 STM32、E73 和 Dongle 各生成一把临时测试密钥，运行 `build.py --target release --no-archive`。校验两个电池采样变体（含状态日志与不含状态日志）和共用无线固件的 8 份文件及 4 个 MCUboot 签名。输出仅供 CI 验证。临时密钥、编译目录和缓存随任务清理，固件不上传、不归档。设备升级仍需单独使用受信任密钥构建。
+[验证程序](firmware/ncs.py)核对 STM32、E73、Dongle 的固定开发公钥指纹，运行 `build.py --target release`，保持 `PRODUCTION=OFF`。编译容器使用 MCUboot imgtool 验签。任务结束后清理 NCS 缓存、临时目录和原始日志。
+
+从 Actions 下载 `omnibci-fw-stm32-development-*`（保留 7 天），解压 ZIP 后用 `./fw verify <目录>`（需要 OpenSSL）核对 SHA-256、归档成员、版本及四份 MCUboot 开发签名。外层 `manifest.json` 记录提交、运行编号与开发公钥。解开 `.tar.xz` 得到固件原始清单、两份构建元数据、四份出厂 HEX 和四份升级 BIN。两个 STM32 变体均启用电池采样，`battery-sense-status-log` 额外启用状态日志，共用 E73 和 Dongle。升级前确认设备信任对应开发公钥，板型与分区布局匹配。
 
 ## ESP32 本地构建
 
@@ -59,7 +61,7 @@ $OMNI_FW_ROOT/<project>/
 └── cache/<board>/
 ```
 
-节点归档位于 `/var/lib/github-runner/projects`，查询时按[运维说明](deploy/README.md#验收与清理)指定数据目录。本地命令的 `OMNI_FW_ROOT` 默认是 `~/.local/share/omnibci-fw-builder`，本地运行号以 `local-` 开头。成功后才将结果目录整体移入归档。失败时保留编译日志。启用[节点归档清理](deploy/README.md#验收与清理)后，PR 和普通分支保留 30 天，`main` 和 `master` 保留 180 天，标签永久保留。每个板型至少保留最近 10 次校验成功的 CI 构建。CI 将缓存放在 `/var/lib/github-runner/cache/<实例>/<项目>/<板型>`，每份上限为 1 GiB。
+节点归档位于 `/var/lib/github-runner/projects`，查询时按[运维说明](deploy/README.md#验收与清理)指定数据目录。本地命令的 `OMNI_FW_ROOT` 默认是 `~/.local/share/omnibci-fw-builder`，本地运行号以 `local-` 开头。成功后才将结果目录整体移入归档。仅 ESP32 失败时保留编译日志。启用[节点归档清理](deploy/README.md#验收与清理)后，PR 和普通分支保留 30 天，`main` 和 `master` 保留 180 天，标签永久保留。每个板型至少保留最近 10 次校验成功的 CI 构建。ESP32 CI 将缓存放在 `/var/lib/github-runner/cache/<实例>/<项目>/<板型>`，每份上限为 1 GiB。
 
 ## 自动编译
 

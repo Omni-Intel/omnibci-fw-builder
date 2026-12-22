@@ -1,18 +1,24 @@
-"""Trusted NCS test build entry point. Runs only inside the offline SIF."""
+"""Development signing entry point. Runs only inside the offline SIF."""
 
+import base64
 import hashlib
 import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 SDK = Path("/opt/ncs/v3.4.1")
 HAL = "/extra/hal_stm32"
 IMGTOOL = SDK / "bootloader/mcuboot/scripts/imgtool.py"
 VARIANTS = ("battery-sense", "battery-sense-status-log")
-COMPONENTS = ("stm32", "e73", "dongle")
+# SHA-256 over DER SubjectPublicKeyInfo. Never derive the expected values from the mount.
+FINGERPRINTS = {
+    "stm32": "1fe78229bf540cb94709244d695940af4de9ccaf9bb9f6d0aeeabad9d6223683",
+    "e73": "cb459393bb0282d69cf14ddc9e95c94bed1002bbce7d9a18da073be7476b3eb1",
+    "dongle": "35ecab898fd52ef64247eeaffccc03cea3cd98706bdf6b0cf3376a87243ac2eb",
+}
+COMPONENTS = tuple(FINGERPRINTS)
 
 
 def verify_release(root: Path, tag: str, keys: dict) -> None:
@@ -59,19 +65,23 @@ def main(tag: str) -> None:
                       GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0=HAL,
                       CMAKE_BUILD_PARALLEL_LEVEL="8")
     out = Path("/build/artifacts")
-    with tempfile.TemporaryDirectory(dir="/tmp") as private:
-        keys = {}
-        args = [sys.executable, "-B", "/src/build.py", "--target", "release", "--no-archive",
-                "--ncs-root", SDK, "--build-root", "/build", "--output-dir", out]
-        for part in COMPONENTS:
-            key = Path(private) / f"{part}.pem"
-            subprocess.run([sys.executable, "-B", IMGTOOL, "keygen", "-t", "ecdsa-p256", "-k", key],
-                           check=True)
-            keys[part] = key
-            args.extend([f"--{part}-key", key])
-        subprocess.run(args, check=True)
-        verify_release(out, tag, keys)
-    print("Verified 8 NCS images and 4 MCUboot signatures with temporary CI keys.")
+    from cryptography.hazmat.primitives import serialization as pem
+
+    keys = {part: Path("/keys") / f"{part}-signing.pem" for part in COMPONENTS}
+    public = {}
+    args = [sys.executable, "-B", "/src/build.py", "--target", "release",
+            "--ncs-root", SDK, "--build-root", "/build", "--output-dir", out]
+    for part, key in keys.items():
+        signing = pem.load_pem_private_key(key.read_bytes(), password=None)
+        der = signing.public_key().public_bytes(pem.Encoding.DER, pem.PublicFormat.SubjectPublicKeyInfo)
+        if hashlib.sha256(der).hexdigest() != FINGERPRINTS[part]:
+            raise ValueError(f"Wrong development key for {part}")
+        public[part] = base64.b64encode(der).decode("ascii")
+        args.extend([f"--{part}-key", key])
+    subprocess.run(args, check=True)
+    verify_release(out, tag, keys)
+    Path("/build/public.json").write_text(json.dumps(public), encoding="ascii")
+    print("Verified 8 NCS images and 4 MCUboot development signatures.")
 
 
 if __name__ == "__main__":

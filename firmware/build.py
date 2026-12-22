@@ -14,6 +14,7 @@ from pathlib import Path
 from .artifacts import checksum, package
 from .ci import job_project, slot
 from .github import snapshot
+from .ncs_bundle import NCS_LOG, package_ncs
 from .publish import publish
 from .projects import Project, export, resolve
 
@@ -70,6 +71,7 @@ def compile_board(image: Path, tmp: Path, cache: Path, board: str, version: str,
     else:
         command.extend(["--bind", f"{ROOT}/firmware/ncs.py:/ncs.py:ro",
                         "--bind", f"{hal}:/extra/hal_stm32:ro",
+                        "--bind", "/opt/omnibci-ci/keys/development:/keys:ro",
                         image, "python3", "-IB", "/ncs.py", version])
     # Pass no workflow token, SSH agent, APPTAINER_BIND or other caller configuration.
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp / "home")}
@@ -88,6 +90,11 @@ def compile_board(image: Path, tmp: Path, cache: Path, board: str, version: str,
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGKILL)
                 raise
+    if hal is not None:
+        # The build can read development keys. Never export its stdout or stderr.
+        if status:
+            raise RuntimeError(f"NCS build or signature verification failed ({status})")
+        return
     with log.open(encoding="utf-8", errors="replace") as stream:
         tail = deque(maxlen=60)
         for line in stream:
@@ -106,7 +113,7 @@ def compile_board(image: Path, tmp: Path, cache: Path, board: str, version: str,
 def build(
     project: Project, board: str, repo: Path, commit: str, state: Path, images: Path, ci: bool,
     *, hal: Path = Path("/opt/omnibci-ci/hal_stm32"),
-) -> Path | None:
+) -> Path:
     image = images / project.image
     if not image.is_file():
         raise ValueError(f"Missing toolchain {image}")
@@ -139,17 +146,6 @@ def build(
         else:
             export(repo, commit, tmp / "src")
         version = project.version(lambda name: (tmp / "src" / name).read_text(encoding="utf-8"))
-        if project.ncs:
-            # Keep intermediates, test signatures, logs and ccache job-local.
-            compile_board(image, tmp, tmp / "ccache", board, version, tmp / "build.log", hal=hal)
-            print(f"Verified {version} with NCS {project.ncs} and temporary CI keys")
-            if ci:
-                with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
-                    print(f"**NCS {project.ncs}** · {version} · {slot()}\n\n"
-                          f"Source {commit} · Builder {builder_revision()}\n\n"
-                          "Verified 8 files and 4 MCUboot signatures with temporary test keys. "
-                          "No flashable artifacts retained. No hardware tests.", file=summary)
-            return None
         parent.mkdir(parents=True, exist_ok=True)
         metadata = {
             "commit": commit,
@@ -164,17 +160,22 @@ def build(
         result = tmp / "result"
         result.mkdir()
         log = result / "build.log"
-        try:
-            compile_board(image, tmp, parent_cache / board, board, version, log)
-            package(project, board, version, tmp / "build" / board, result / "dist", metadata)
-        except Exception:
-            if log.is_file() and ci:
-                publish(project, board, commit, run, log)
-            elif log.is_file():
-                failed = state / "failed" / board / commit
-                failed.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(log, failed / f"{run}.log")
-            raise
+        if project.ncs:
+            compile_board(image, tmp, tmp / "ccache", board, version, tmp / "build.log", hal=hal)
+            package_ncs(project, board, version, tmp / "build", result / "dist", metadata)
+            log.write_bytes(NCS_LOG)
+        else:
+            try:
+                compile_board(image, tmp, parent_cache / board, board, version, log)
+                package(project, board, version, tmp / "build" / board, result / "dist", metadata)
+            except Exception:
+                if log.is_file() and ci:
+                    publish(project, board, commit, run, log)
+                elif log.is_file():
+                    failed = state / "failed" / board / commit
+                    failed.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(log, failed / f"{run}.log")
+                raise
         if ci:
             publish(project, board, commit, run, log, result / "dist")
         result.rename(dest)

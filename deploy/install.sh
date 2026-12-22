@@ -26,6 +26,7 @@ for unit in omnibci-fw-archive.socket; do
         exit 1
     fi
 done
+bash deploy/prepare-cross.sh --check
 bash deploy/account.sh
 bash deploy/development-keys.sh --check
 install -d -m 0755 "$base" "$images"

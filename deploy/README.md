@@ -1,10 +1,10 @@
 # 部署组织级固件 Runner 池
 
-GitHub 按工具链分配任务。两个常驻实例都能编译 Legacy、V1、V2 和 STM32 完整矩阵。每个实例同时执行一个任务，分别限制为 12 核 CPU 时间、16 GiB 内存和 768 个任务。节点使用锁定密码的系统账户 `github-runner`，不需要登录、SSH 密钥、Docker、sudo 或 linger。
+GitHub 按工具链分配任务。两个常驻实例都能编译六个仓库的固件矩阵。每个实例同时执行一个任务，分别限制为 12 核 CPU 时间、16 GiB 内存和 768 个任务。节点使用锁定密码的系统账户 `github-runner`，不需要登录、SSH 密钥、Docker、sudo 或 linger。
 
 ## 访问策略
 
-在组织的 **Settings → Actions → Runner groups** 中创建 `omnibci-firmware`。选择 **Selected repositories**，只授权三个私有仓库 `Omni-Intel/omnibci-fw-esp32`、`Omni-Intel/omnibci-fw-esp32-v2` 和 `Omni-Intel/omnibci-fw-stm32`，禁止公共仓库。保留原有默认组策略。管理端的细粒度 Token 需要组织级 Self-hosted runners 读写权限。注册时只向节点传入短期注册令牌。
+在组织的 **Settings → Actions → Runner groups** 中创建 `omnibci-firmware`。选择 **Selected repositories**，只授权 config/access.toml 中的六个私有仓库，禁止公共仓库。保留原有默认组策略。管理端的细粒度 Token 需要组织级 Self-hosted runners 读写权限。注册时只向节点传入短期注册令牌。
 
 两个 ESP32 仓库的 gate 和 build 使用以下配置。STM32 使用同一组，将 labels 改为 `ncs-3-4-1`。原仓库级标签已停用，旧分支应同步工作流。
 
@@ -26,7 +26,9 @@ runs-on:
 - 准备管理员控制的依赖目录 `$deps`，其中 `lib/` 和 `actions/` 可为空。openSUSE 缺少 ICU 时，使用 `zypper download` 获取匹配的 libicu77 和 libicu77-ledata，用 `rpm -K` 验签后将真实库文件和 icudt77l.dat 提取至 lib/。可将固定版本的官方 Action 包存放到 `actions/actions_checkout/<提交>.tar.gz` 和 `actions/actions_upload-artifact/<提交>.tar.gz`。
 - 从 GitHub 的组织 Runner 页面核对 Linux x64 安装包和 SHA-256。以下命令使用 Bash，变量分别指定可信的绝对路径和校验值。
 
-先准备 NCS。管理员用普通账户执行 [prepare-ncs.sh](prepare-ncs.sh)，通过 sudo 安装已核对 SHA-256 的独立只读 SIF 和固定提交的 HAL Git 副本。参数依次为 `ncs_v3.4.1.sif`、可信 SHA-256、可信的本地 HAL 仓库目录。脚本不覆盖已有副本。HAL 锁定提交须与固件仓库的 `NCS_REVISIONS.json` 一致。仅使用开发密钥。三个仓库共用同一 UID，任一工作流都可能读取宿主机密钥。只读挂载仅防止改写。授权新成员、引入第三方工作流或变更信任范围前需重新评估。
+先执行 `sudo bash deploy/prepare-cross.sh "$sif_dir" "$ch585f/ch585"` 安装 Arm GNU 14.2.1、WCH RISC-V GCC 12.2.0 和 BCIBand 的两个静态库。只接受配置中固定的 SHA-256。已安装的节点用 `sudo bash deploy/prepare-cross.sh --check` 复查。已有实例需追加 `arm-gnu-14-2-1` 和 `wch-riscv-gcc-12-2-0` 标签。先检查池和归档服务，再将三个新仓库加入所选仓库列表。
+
+准备 NCS。管理员用普通账户执行 [prepare-ncs.sh](prepare-ncs.sh)，通过 sudo 安装已核对 SHA-256 的独立只读 SIF 和固定提交的 HAL Git 副本。参数依次为 `ncs_v3.4.1.sif`、可信 SHA-256、可信的本地 HAL 仓库目录。脚本不覆盖已有副本。HAL 锁定提交须与固件仓库的 `NCS_REVISIONS.json` 一致。仅使用开发密钥。六个仓库共用同一 UID，任一工作流都可能读取宿主机密钥。只读挂载仅防止改写。授权新成员、引入第三方工作流或变更信任范围前需重新评估。
 
 先执行 `account.sh` 建立系统组。第四个参数 `$dev_keys` 指向管理员持有的源目录，包含 `stm32-signing.pem`、`e73-signing.pem` 和 `dongle-signing.pem`。已有 SIF 与 HAL 的节点可以单独运行 `sudo bash "$stage/deploy/development-keys.sh" "$dev_keys"`。脚本按 [固定公钥指纹](../config/development.toml) 校验后一次安装，不覆盖已有副本。用 `--check` 代替路径可复查。指纹为 DER SubjectPublicKeyInfo 的 SHA-256，替换密钥前需评估已部署 MCUboot 的信任关系及历史包验签。
 
@@ -67,7 +69,7 @@ done
 | 路径 | 用途 |
 | --- | --- |
 | `/opt/omnibci-fw-builder/pool/{app,lib,actions}` | root 维护的构建程序、依赖和 Action 缓存 |
-| `/opt/omnibci-ci/images` | root 维护的镜像，服务只读挂载 ESP-IDF 和 NCS SIF |
+| `/opt/omnibci-ci/images` | root 维护的镜像，服务只读使用四个 SIF |
 | `/opt/omnibci-ci/keys/development` | root:github-runner，目录 0750、文件 0440，仅 NCS 容器挂载为 `/keys:ro` |
 | `/opt/omnibci-ci/hal_stm32` | 固定提交的只读 HAL，保留独立 Git 元数据 |
 | `/var/lib/github-runner/runners/<实例>` | Runner 凭据、检出目录、临时 HOME 和 jobs |

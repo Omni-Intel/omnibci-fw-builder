@@ -11,3 +11,17 @@ sha256 = "1efdb0640a5a960e190418bbd266bbaa165790a7f74d47c70ef2dbb6d62515b3"
 network = false
 cache = false
 jobs = 8
+
+[environments."arm-gnu-v14.2.1"]
+image = "arm-gnu_v14.2.1.sif"
+sha256 = "bd5e912f685c31a43dbb2387c7dc6115a383e071c8ff7dabf1f7e3846719b898"
+network = false
+cache = false
+jobs = 8
+
+[environments."wch-riscv-gcc-v12.2.0"]
+image = "wch-riscv-gcc_v12.2.0.sif"
+sha256 = "bb35bb229a04297c7c97c1cbaef4ed53a60cd87fc17da1e4f355fee817a2c465"
+network = false
+cache = false
+jobs = 8

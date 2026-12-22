@@ -86,7 +86,7 @@ flowchart LR
 - 分支推送构建全部板型。若检查时同一提交已有精确版本标签，分支只运行检查任务，由 `v*` 标签工作流编译。晚到的标签可能再次触发编译。
 - Legacy 和 V1 使用 `v` 加 `VERSION`。V2 要求 `VERSION` 与 `main/board_config.h` 中的版本一致，标签前缀使用小写 `v`，例如 `V2.00` 对应 `v2.00`。
 - 同仓库 PR、标签推送和手动运行始终执行。手动运行需要工作流已进入默认分支。可选单个板型或全部。
-- [编译脚本](firmware/compile.sh) 对 Legacy 和 V1 优先调用固件仓库根目录的 `build.py`。旧提交缺少该入口时，使用 `tools/build.py`。V2 直接调用 `idf.py`。源码只读，构建目录和 HOME 每次独立创建。
+- [编译脚本](firmware/compile.sh) 对 Legacy、V1 和 V2 统一调用各固件仓库根目录的 `build.py`。只有 Legacy 和 V1 在缺少根目录入口时会使用 `tools/build.py`。源码只读，构建目录和 HOME 每次独立创建。
 - [校验逻辑](firmware/artifacts.py) 检查 ESP32-C3 应用内嵌的板型和版本、应用摘要、工厂镜像内的应用、双槽分区和初始 OTA 元数据。SHA-256 只能发现内容变化，发布时仍须独立核实来源和签名。
 
 [部署与排障](deploy/README.md)介绍用户服务、Runner 隔离和更新流程。修改构建器后请运行 `python3 -B -m unittest discover -s tests -v`，再用实际固件和 SIF 做端到端验证。

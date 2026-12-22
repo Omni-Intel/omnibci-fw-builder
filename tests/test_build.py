@@ -58,7 +58,7 @@ class BuildTests(unittest.TestCase):
             self.assertIn("--net", command)
             self.assertEqual(command[command.index("--network") + 1], "none")
             self.assertIn(f"{self.root}/src:/src:ro", command)
-            self.assertEqual(command[-2:], ["v1", "1.0.0"])
+            self.assertEqual(command[-2:], ["/compile.sh", "v1"])
             self.assertFalse(any("/keys" in str(arg) for arg in command))
 
     @unittest.skipIf(os.name == "nt", "Apptainer uses Linux bind paths")

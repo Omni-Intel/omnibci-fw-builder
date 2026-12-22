@@ -67,7 +67,7 @@ def compile_board(image: Path, tmp: Path, cache: Path, board: str, version: str,
     ]
     if hal is None:
         command.extend(["--bind", f"{ROOT}/firmware/compile.sh:/compile.sh:ro",
-                        image, "bash", "/compile.sh", board, version])
+                        image, "bash", "/compile.sh", board])
     else:
         command.extend(["--bind", f"{ROOT}/firmware/ncs.py:/ncs.py:ro",
                         "--bind", f"{hal}:/extra/hal_stm32:ro",

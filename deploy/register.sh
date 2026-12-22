@@ -2,16 +2,16 @@
 # Run as root. Only the unprivileged subprocess unpacks and executes the runner.
 set -euo pipefail
 umask 077
-project=${1:?Usage: register.sh PROJECT RUNNER_ARCHIVE SHA256 [--replace]}
+slot=${1:?Usage: register.sh SLOT RUNNER_ARCHIVE SHA256 [--replace]}
 archive=$(realpath "${2:?Runner archive required}")
 expected=${3:?Runner checksum required}
 [[ $EUID == 0 && $expected =~ ^[0-9a-f]{64}$ ]]
-[[ $project == esp32 || $project == esp32-v2 ]]
+[[ $slot =~ ^tr-fw-[0-9]{2}$ ]]
 [[ $# == 3 || ( $# == 4 && $4 == --replace ) ]]
-base=/opt/omnibci-fw-builder
-instance=/var/lib/github-runner/$project
+base=/opt/omnibci-fw-builder/pool
+instance=/var/lib/github-runner/runners/$slot
 test -x "$base/app/fw"
-if systemctl is-active --quiet "omnibci-fw@$project.service"; then
+if systemctl is-active --quiet "omnibci-fw-pool@$slot.service"; then
     echo "Stop the runner before registering" >&2
     exit 1
 fi
@@ -38,6 +38,7 @@ exec "${as_runner[@]}" bash -ec '
     export ACTIONS_RUNNER_INPUT_TOKEN="${token%$'"'"'\r'"'"'}"
     unset token
     test -n "$ACTIONS_RUNNER_INPUT_TOKEN"
-    exec ./config.sh --unattended --url "https://github.com/Omni-Intel/omnibci-fw-$1" \
-        --name "tr-fw-$1" --no-default-labels --labels "omnibci-fw-$1" --work _work "${@:2}"
-' bash "$project" "${@:4}"
+    exec ./config.sh --unattended --url "https://github.com/Omni-Intel" \
+        --name "$1" --runnergroup omnibci-firmware --no-default-labels \
+        --labels omnibci-firmware,esp-idf-6-1-1 --work _work "${@:2}"
+' bash "$slot" "${@:4}"

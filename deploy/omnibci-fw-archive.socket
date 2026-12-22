@@ -1,0 +1,14 @@
+[Unit]
+Description=Accept firmware build results from local runners
+
+[Socket]
+ListenStream=/run/omnibci-fw-archive.sock
+SocketUser=root
+SocketGroup=github-runner
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

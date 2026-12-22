@@ -7,13 +7,18 @@ image=$(realpath "${1:?Supply the ESP-IDF SIF}")
 expected=${2:?Supply its trusted SHA-256}
 deps=$(realpath "${3:?Supply a directory containing lib/ and actions/}")
 cd "$(dirname "$0")/.."
-base=/opt/omnibci-fw-builder
+base=/opt/omnibci-fw-builder/pool
 images=/opt/omnibci-ci/images
 sif=esp-idf_v6.1.1.sif
 [[ $(basename "$image") == "$sif" && $expected =~ ^[a-f0-9]{64}$ ]]
 [[ -f REVISION && $(<REVISION) =~ ^[a-f0-9]{40}$ ]] || { echo "Missing source bundle REVISION" >&2; exit 1; }
 [[ -d $deps/lib && -d $deps/actions ]]
-for unit in omnibci-fw@esp32.service omnibci-fw@esp32-v2.service omnibci-fw-retention.{service,timer}; do
+if systemctl list-units --no-legend --plain --state=active,activating,deactivating \
+    'omnibci-fw-pool@*.service' 'omnibci-fw-archive@*.service' | grep -q .; then
+    echo "Stop all pool instances and wait for pending archives" >&2
+    exit 1
+fi
+for unit in omnibci-fw-archive.socket; do
     if [[ $(systemctl show "$unit" -p ActiveState --value) != @(inactive|failed) ]]; then
         echo "Stop $unit before updating" >&2
         exit 1
@@ -27,8 +32,9 @@ mkdir -m 0755 "$stage"/{app,app/firmware,app/deploy,actions,lib}
 install -m 0755 fw "$stage/app/"
 install -m 0644 REVISION "$stage/app/"
 install -m 0644 firmware/*.{py,toml,sh} "$stage/app/firmware/"
-install -m 0755 deploy/{guard,register}.sh "$stage/app/deploy/"
+install -m 0755 deploy/{guard,cleanup,register}.sh "$stage/app/deploy/"
 install -m 0644 deploy/retention.py "$stage/app/deploy/"
+install -m 0644 deploy/omnibci-fw-retention.{service,timer} "$stage/app/deploy/"
 # Copy regular data only. Recreate the ICU SONAMEs without following links.
 for file in "$deps"/lib/{libicu*.so.*,icudt*l.dat}; do
     [[ -f $file && ! -L $file ]] || continue
@@ -56,7 +62,7 @@ for part in app lib actions; do
     if [[ -e $base/$part ]]; then mv -T "$base/$part" "$stage/old-$part"; fi
     mv -T "$stage/$part" "$base/$part"
 done
-install -m 0644 deploy/omnibci-fw{@.service,-retention.service,-retention.timer} /etc/systemd/system/
+install -m 0644 deploy/omnibci-fw-{pool@.service,archive.socket,archive@.service} /etc/systemd/system/
 systemctl daemon-reload
-systemd-analyze verify omnibci-fw@esp32.service omnibci-fw@esp32-v2.service omnibci-fw-retention.timer
+systemd-analyze verify omnibci-fw-pool@tr-fw-01.service omnibci-fw-archive.socket
 runuser -u github-runner -- "$base/app/fw" list

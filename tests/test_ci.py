@@ -110,14 +110,17 @@ class GateTests(unittest.TestCase):
 class GuardTests(unittest.TestCase):
     def test_event_policy(self):
         project = PROJECTS["esp32"]
-        repo = {"private": True, "full_name": project.repository, "id": 1}
-        payload = {"repository": repo, "pull_request": {"head": {"repo": {"id": 1}}}}
+        repo = {"private": True, "full_name": project.repository, "id": project.repository_id}
+        payload = {"repository": repo, "pull_request": {"head": {"repo": {"id": project.repository_id}}}}
         for event in ("push", "pull_request", "workflow_dispatch"):
             self.assertTrue(allowed_event(project, event, payload))
         self.assertFalse(allowed_event(project, "pull_request_target", payload))
         self.assertFalse(allowed_event(PROJECTS["esp32-v2"], "push", payload))
         payload["pull_request"]["head"]["repo"]["id"] = 2
         self.assertFalse(allowed_event(project, "pull_request", payload))
+        repo["id"] = 123
+        self.assertFalse(allowed_event(project, "push", payload))
+        repo["id"] = project.repository_id
         repo["private"] = False
         self.assertFalse(allowed_event(project, "push", payload))
 

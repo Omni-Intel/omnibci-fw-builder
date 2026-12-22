@@ -14,6 +14,7 @@ from test_artifacts import images
 from deploy.retention import directory, inspect_run, lifetime, main, prune_board, remove_run, verified_files
 from firmware.artifacts import checksums
 from firmware.projects import PROJECTS
+from firmware.publish import receive
 
 
 class LifetimeTests(unittest.TestCase):
@@ -98,6 +99,19 @@ class RetentionTests(unittest.TestCase):
 
     def recent(self, count=10):
         return [self.run_dir(f"{100 + i}-1", i) for i in range(count)]
+
+    def test_duplicate_publication_keeps_original_run(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        run = self.run_dir("45-1", 0)
+        files = [run / "build.log", *(run / "dist").iterdir()]
+        header = ["esp32-v2", "v2", self.commit.name, run.name, [[p.name, p.stat().st_size] for p in files]]
+        msg = json.dumps(header).encode() + b"\n" + b"".join(p.read_bytes() for p in files)
+        root = self.root / "pool"
+        with ThreadPoolExecutor(2) as executor:
+            jobs = [executor.submit(receive, io.BytesIO(msg), root) for _ in range(2)]
+        self.assertEqual(sum(job.exception() is None for job in jobs), 1)
+        self.assertEqual((root / run.relative_to(self.root) / "build.log").read_text(), "success")
 
     def test_cutoffs_preview_apply_and_repeat(self):
         keep = self.recent()

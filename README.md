@@ -48,23 +48,27 @@ $OMNI_FW_ROOT/<project>/
 └── cache/<board>/
 ```
 
-系统服务使用 `/var/lib/github-runner`，查询节点归档请按[运维说明](deploy/README.md#验收与清理)指定数据目录。本地命令的 `OMNI_FW_ROOT` 默认是 `~/.local/share/omnibci-fw-builder`，本地运行号以 `local-` 开头。成功后才将结果目录整体移入归档。失败时保留编译日志。启用[节点归档清理](deploy/README.md#验收与清理)后，PR 和普通分支保留 30 天，`main` 和 `master` 保留 180 天，标签永久保留。每个板型至少保留最近 10 次校验成功的 CI 构建。编译器缓存按板型隔离，单板上限为 1 GiB。
+节点归档位于 `/var/lib/github-runner/projects`，查询时按[运维说明](deploy/README.md#验收与清理)指定数据目录。本地命令的 `OMNI_FW_ROOT` 默认是 `~/.local/share/omnibci-fw-builder`，本地运行号以 `local-` 开头。成功后才将结果目录整体移入归档。失败时保留编译日志。启用[节点归档清理](deploy/README.md#验收与清理)后，PR 和普通分支保留 30 天，`main` 和 `master` 保留 180 天，标签永久保留。每个板型至少保留最近 10 次校验成功的 CI 构建。CI 将缓存放在 `/var/lib/github-runner/cache/<实例>/<项目>/<板型>`，每份上限为 1 GiB。
 
 ## 自动编译
+
+CI 通过 GitHub API 下载本次提交的源码包，核对归档头的完整提交 ID，并拒绝链接和目录穿越。分支去重查询精确标签并解析附注标签。
+
+两个私有仓库共用组织组 `omnibci-firmware` 中的 `esp-idf-6-1-1` 实例。每个任务独立调度，Legacy 和 V1 可并行构建。工作流必须指定新组和工具链标签。旧分支须先同步工作流。
 
 ```mermaid
 flowchart LR
     E[推送或同仓库 PR] --> G[选择目标和检查标签]
     M[手动选择板型] --> G
-    G --> B[按板型分配 Runner]
+    G --> B[按工具链选择空闲 Runner]
     B --> T[离线运行 CTest 和 Python 测试]
     T --> C[ESP-IDF 编译]
     C --> V[核对应用描述和分区]
-    V --> D[节点归档]
+    V --> D[归档服务复核并保存]
     D --> A[GitHub Actions 下载]
 ```
 
-- 分支推送构建全部板型。若抓取标签时同一提交已有精确版本标签，分支只运行检查任务，由 `v*` 标签工作流编译。晚到的标签可能再次触发编译。
+- 分支推送构建全部板型。若检查时同一提交已有精确版本标签，分支只运行检查任务，由 `v*` 标签工作流编译。晚到的标签可能再次触发编译。
 - Legacy 和 V1 使用 `v` 加 `VERSION`。V2 要求 `VERSION` 与 `main/board_config.h` 中的版本一致，标签前缀使用小写 `v`，例如 `V2.00` 对应 `v2.00`。
 - 同仓库 PR、标签推送和手动运行始终执行。手动运行需要工作流已进入默认分支。可选单个板型或全部。
 - [编译脚本](firmware/compile.sh) 对 Legacy 和 V1 调用固件仓库的 `tools/build.py`，对 V2 直接调用 `idf.py`。源码只读，构建目录和 HOME 每次独立创建。

@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .artifacts import checksum, package
+from .ci import job_project, slot
+from .publish import publish
 from .projects import Project, export, resolve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,12 +111,15 @@ def build(
     if ci:
         if os.environ["GITHUB_REPOSITORY"] != project.repository or os.environ["GITHUB_SHA"] != commit:
             raise ValueError("CI commit or repository mismatch")
-        if resolve(repo, "HEAD") != commit or os.environ["OMNI_FW_PROJECT"] != project.name:
+        if resolve(repo, "HEAD") != commit or job_project() != project:
             raise ValueError("Wrong checkout or runner")
+        parent_cache = Path(os.environ["OMNI_FW_ROOT"]) / "cache" / slot() / project.name
         run = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
         if not re.fullmatch(r"\d+-\d+", run):
             raise ValueError("Invalid CI build ID")
         ref = os.environ["GITHUB_REF"]
+    else:
+        parent_cache = state / "cache"
     parent = state / "archive" / board / commit
     parent.mkdir(parents=True, exist_ok=True)
     dest = parent / run
@@ -134,18 +139,24 @@ def build(
             "builder_commit": builder_revision(),
             "image_sha256": checksum(image),
         }
+        if ci:
+            metadata["runner"] = slot()
         result = tmp / "result"
         result.mkdir()
         log = result / "build.log"
         try:
-            compile_board(image, tmp, state / "cache" / board, board, version, log)
+            compile_board(image, tmp, parent_cache / board, board, version, log)
             package(project, board, version, tmp / "build" / board, result / "dist", metadata)
         except Exception:
-            if log.is_file():
+            if log.is_file() and ci:
+                publish(project, board, commit, run, log)
+            elif log.is_file():
                 failed = state / "failed" / board / commit
                 failed.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(log, failed / f"{run}.log")
             raise
+        if ci:
+            publish(project, board, commit, run, log, result / "dist")
         result.rename(dest)
     print(f"Verified {dest}/dist")
     return dest / "dist"

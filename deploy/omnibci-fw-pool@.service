@@ -1,6 +1,7 @@
 [Unit]
 Description=OmniBCI private Actions runner (%i)
-After=network-online.target
+Requires=omnibci-fw-archive.socket
+After=network-online.target omnibci-fw-archive.socket
 Wants=network-online.target
 StartLimitIntervalSec=300
 StartLimitBurst=5
@@ -9,20 +10,21 @@ StartLimitBurst=5
 Type=simple
 User=github-runner
 Group=github-runner
-WorkingDirectory=/var/lib/github-runner/%i/runner
+WorkingDirectory=/var/lib/github-runner/runners/%i/runner
 ExecStartPre=/usr/bin/test -x /var/lib/github-runner/app/fw
 ExecStartPre=/usr/bin/test ! -e /run/docker.sock
 ExecStartPre=/usr/bin/test ! -e /var/lib/github-runner/.ssh
 ExecStartPre=/usr/bin/test -r /home/container/esp-idf_v6.1.1.sif
 ExecStart=/usr/bin/env -i \
     PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
-    HOME=/var/lib/github-runner/%i/home \
-    ICU_DATA=/opt/omnibci-fw-builder/lib \
-    LD_LIBRARY_PATH=/opt/omnibci-fw-builder/lib \
+    HOME=/var/lib/github-runner/runners/%i/home \
+    ICU_DATA=/opt/omnibci-fw-builder/pool/lib \
+    LD_LIBRARY_PATH=/opt/omnibci-fw-builder/pool/lib \
     OMNI_FW_ROOT=/var/lib/github-runner \
-    OMNI_FW_PROJECT=%i \
-    ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/omnibci-fw-builder/actions \
-    ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/omnibci-fw-builder/app/deploy/guard.sh \
+    OMNI_FW_SLOT=%i \
+    ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/omnibci-fw-builder/pool/actions \
+    ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/omnibci-fw-builder/pool/app/deploy/guard.sh \
+    ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/omnibci-fw-builder/pool/app/deploy/cleanup.sh \
     ./runsvc.sh
 Restart=always
 RestartSec=15s
@@ -39,10 +41,11 @@ PrivatePIDs=yes
 PrivateDevices=yes
 DeviceAllow=/dev/fuse rw
 BindPaths=/dev/fuse
-# Mask both projects before exposing just this instance and the workflow CLI.
+# Expose only one slot and its cache. Archive writes go through the local socket.
 TemporaryFileSystem=/var/lib/github-runner:ro /run:ro
-BindPaths=/var/lib/github-runner/%i
-BindReadOnlyPaths=/opt/omnibci-fw-builder/app:/var/lib/github-runner/app
+BindPaths=/var/lib/github-runner/runners/%i /var/lib/github-runner/cache/%i
+BindReadOnlyPaths=/run/omnibci-fw-archive.sock
+BindReadOnlyPaths=/opt/omnibci-fw-builder/pool/app:/var/lib/github-runner/app
 BindReadOnlyPaths=/opt/omnibci-ci/images/esp-idf_v6.1.1.sif:/home/container/esp-idf_v6.1.1.sif
 InaccessiblePaths=-/mnt -/srv -/media
 RestrictSUIDSGID=yes

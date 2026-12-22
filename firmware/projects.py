@@ -13,6 +13,7 @@ from pathlib import Path
 class Project:
     name: str
     repository: str
+    repository_id: int
     idf: str
     boards: dict[str, str]
 

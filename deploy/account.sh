@@ -19,12 +19,26 @@ passwd -S "$user" | grep -Eq '^github-runner L(K)? '
 [[ ! -L $root ]]
 # Keep the instance names and SSH configuration outside the writable directories.
 install -d -o root -g "$user" -m 0750 "$root"
-for project in esp32 esp32-v2; do
-    dir="$root/$project"
+for parent in runners cache projects; do
+    [[ ! -L $root/$parent ]]
+    install -d -o root -g "$user" -m 0750 "$root/$parent"
+done
+ensure_private_dir() {
+    local dir=$1
     if [[ ! -e $dir && ! -L $dir ]]; then
         install -d -o "$user" -g "$user" -m 0700 "$dir"
     fi
     [[ -d $dir && ! -L $dir && $(stat -c '%U:%G:%a' "$dir") == "$user:$user:700" ]]
-    runuser -u "$user" -- mkdir -p -m 0700 "$dir"/{home,cache,archive}
+}
+for project in esp32 esp32-v2; do
+    ensure_private_dir "$root/projects/$project"
+    runuser -u "$user" -- mkdir -p -m 0700 "$root/projects/$project"/{archive,failed}
+done
+if [[ $# == 0 ]]; then set -- tr-fw-01 tr-fw-02; fi
+for slot in "$@"; do
+    [[ $slot =~ ^tr-fw-[0-9]{2}$ ]]
+    ensure_private_dir "$root/runners/$slot"
+    ensure_private_dir "$root/cache/$slot"
+    runuser -u "$user" -- mkdir -p -m 0700 "$root/runners/$slot"/{home,jobs}
 done
 id "$user"

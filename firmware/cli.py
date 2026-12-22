@@ -10,12 +10,14 @@ from pathlib import Path
 
 from .artifacts import verify
 from .build import build
-from .ci import emit_gate, guard
+from .ci import emit_gate, guard, job_project, slot
 from .projects import PROJECTS, resolve
 
 
 def state_dir(name: str) -> Path:
     root = Path(os.getenv("OMNI_FW_ROOT", "~/.local/share/omnibci-fw-builder")).expanduser()
+    if "OMNI_FW_SLOT" in os.environ:
+        return root / "runners" / slot() / "jobs" / name
     return root.resolve() / name
 
 
@@ -28,13 +30,15 @@ def execute(args: argparse.Namespace) -> None:
         result = verify(args.directory)
         print("Verified", result["device"], result["version"], result["commit"])
         return
-    if args.command == "guard":
-        guard()
+    if args.command in {"guard", "cleanup"}:
+        guard(completed=args.command == "cleanup")
         return
 
     project = PROJECTS[args.project]
     state = state_dir(project.name)
     if args.command == "gate":
+        if job_project() != project:
+            raise ValueError("Wrong project for gate")
         emit_gate(project, args.board)
     elif args.command == "history":
         records = []
@@ -67,6 +71,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list available firmware targets")
+    commands.add_parser("cleanup", help="clear the current runner after a job")
     commands.add_parser("guard", help="check the runner job event")
     commands.add_parser("verify", help="check an unpacked bundle").add_argument("directory", type=Path)
     gate = commands.add_parser("gate", help="select the Actions matrix")

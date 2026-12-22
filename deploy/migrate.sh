@@ -1,38 +1,37 @@
 #!/bin/bash
-# Run as the former service owner. Stop idle user services before copying.
+# Copy only historical data. Keep both repository runners available for rollback.
 set -euo pipefail
-umask 077
-old="$HOME/.local/share/omnibci-fw-builder"
 root=/var/lib/github-runner
-[[ $EUID -ne 0 && $(realpath "$old") == "$old" ]]
-[[ $(id -un) != github-runner && -f $old/app/REVISION ]]
-for unit in omnibci-fw@esp32.service omnibci-fw@esp32-v2.service omnibci-fw-retention.{timer,service}; do
-    if systemctl --user is-active --quiet "$unit"; then
-        echo "Stop $unit first" >&2
-        exit 1
-    fi
-done
+[[ $EUID == 0 && $# == 1 ]]
+case "$1" in
+    --copy|--verify) ;;
+    *) echo "Usage: migrate.sh --copy|--verify" >&2; exit 2 ;;
+esac
+if [[ $1 == --copy ]]; then
+    for unit in omnibci-fw@esp32.service omnibci-fw@esp32-v2.service omnibci-fw-retention.{timer,service}; do
+        [[ $(systemctl show "$unit" -p ActiveState --value) == @(inactive|failed) ]] ||
+            { echo "Stop $unit before migration" >&2; exit 1; }
+    done
+fi
+cd "$root"
 for project in esp32 esp32-v2; do
-    cd "$old/$project"
-    dirs=(archive)
-    [[ ! -d failed ]] || dirs+=(failed)
-    if [[ ${1:-} == --copy ]]; then
-        [[ $# == 1 ]]
-        if systemctl is-active --quiet "omnibci-fw@$project.service" ||
-           systemctl is-active --quiet omnibci-fw-retention.timer ||
-           systemctl is-active --quiet omnibci-fw-retention.service; then
-            echo "Stop the destination runner and timer first" >&2
-            exit 1
-        fi
-        # Never extract as root. Reuse cache entries without overwriting local runs.
-        [[ -z $(find "${dirs[@]}" cache ! -type f ! -type d -print -quit) ]]
-        tar cf - "${dirs[@]}" cache | sudo -n -u github-runner tar -C "$root/$project" \
-            --no-same-owner --no-same-permissions --skip-old-files -xf -
-    elif [[ ${1:-} != --verify || $# != 1 ]]; then
-        echo "Usage: migrate.sh --copy|--verify" >&2
-        exit 2
-    fi
-    find "${dirs[@]}" -type f -print0 | xargs -0 -r sha256sum |
-        sudo -n -u github-runner bash -ec 'cd "$1"; sha256sum --quiet -c -' bash "$root/$project"
-    echo "$project verified $(find archive -name manifest.json | wc -l) original bundles"
+    # No credentials, worktrees or old shared caches cross into the pool.
+    runuser -u github-runner -- bash -euo pipefail -c '
+        cd "$1"
+        target="../projects/$1"
+        [[ -d archive && -d $target/archive ]]
+        for folder in archive failed; do
+            [[ -d $folder ]] || continue
+            [[ ! -L $folder && ! -L $target/$folder ]]
+            [[ -z $(find "$folder" ! -type d ! -type f -print -quit) ]]
+            if [[ $2 == --copy ]]; then
+                rsync -rt --ignore-existing "$folder/" "$target/$folder/"
+            fi
+            if [[ -n $(find "$folder" -type f -print -quit) ]]; then
+                find "$folder" -type f -print0 | xargs -0 sha256sum |
+                    (cd "$target"; sha256sum -c --quiet -)
+            fi
+        done
+        echo "$1 verified $(find archive -name manifest.json | wc -l) original bundles"
+    ' bash "$project" "$1"
 done

@@ -1,0 +1,25 @@
+[Unit]
+Description=Verify and store one firmware build
+
+[Service]
+User=github-runner
+Group=github-runner
+WorkingDirectory=/opt/omnibci-fw-builder/pool/app
+ExecStart=/usr/bin/python3 -EBs -m firmware.publish
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=90
+MemoryMax=512M
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivatePIDs=yes
+ProtectHome=yes
+ProtectSystem=strict
+TemporaryFileSystem=/var/lib/github-runner:ro /run:ro
+BindPaths=/var/lib/github-runner/projects
+InaccessiblePaths=-/mnt -/srv -/media
+LimitCORE=0

@@ -14,11 +14,14 @@ class Project:
     name: str
     repository: str
     repository_id: int
-    idf: str
     boards: dict[str, str]
+    idf: str = ""
+    ncs: str = ""
 
     @property
     def image(self) -> str:
+        if self.ncs:
+            return f"ncs_{self.ncs}.sif"
         return f"esp-idf_{self.idf}.sif"
 
     def select(self, board: str) -> list[str]:
@@ -28,7 +31,24 @@ class Project:
             raise ValueError(f"Unknown board {board!r} for {self.name}")
         return [board]
 
+    def version_tag(self, version: str) -> str:
+        return version if self.ncs else "v" + version.removeprefix("V")
+
     def version(self, read) -> str:
+        if self.ncs:
+            if read("NCS_VERSION").lstrip("\ufeff").strip() != self.ncs:
+                raise ValueError("NCS_VERSION does not match the runner image")
+            parts = []
+            for name, folder in (("stm32", "stm32"), ("e73", "e73_dual"), ("dongle", "dongle_esb")):
+                data = read(folder + "/VERSION").lstrip("\ufeff")
+                fields = []
+                for field in ("VERSION_MAJOR", "VERSION_MINOR", "PATCHLEVEL"):
+                    values = re.findall(rf"^{field}\s*=\s*([0-9]+)\s*$", data, re.MULTILINE)
+                    if len(values) != 1:
+                        raise ValueError(f"Invalid {folder}/VERSION field {field}")
+                    fields.append(values[0])
+                parts.append(name + "-v" + ".".join(fields))
+            return "_".join(parts)
         version = read("VERSION").strip()
         if self.name == "esp32-v2":
             if not re.fullmatch(r"V\d+\.\d+(?:\.\d+)?", version):

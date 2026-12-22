@@ -40,5 +40,5 @@ exec "${as_runner[@]}" bash -ec '
     test -n "$ACTIONS_RUNNER_INPUT_TOKEN"
     exec ./config.sh --unattended --url "https://github.com/Omni-Intel" \
         --name "$1" --runnergroup omnibci-firmware --no-default-labels \
-        --labels omnibci-firmware,esp-idf-6-1-1 --work _work "${@:2}"
+        --labels omnibci-firmware,esp-idf-6-1-1,ncs-3-4-1 --work _work "${@:2}"
 ' bash "$slot" "${@:4}"

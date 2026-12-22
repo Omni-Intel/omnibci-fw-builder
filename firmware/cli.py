@@ -54,8 +54,9 @@ def execute(args: argparse.Namespace) -> None:
             raise ValueError("CI requires one board per job")
         commit = args.ref if args.ci else resolve(args.repo, args.ref)
         for board in boards:
-            dist = build(project, board, args.repo, commit, state, args.images.resolve(), args.ci)
-            if args.ci:
+            dist = build(project, board, args.repo, commit, state, args.images.resolve(), args.ci,
+                         hal=args.hal.resolve())
+            if args.ci and dist is not None:
                 with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
                     print(f"dist={dist}", file=out)
                 version = json.loads((dist / "manifest.json").read_text())["version"]
@@ -84,6 +85,7 @@ def main() -> int:
     compile_.add_argument("--repo", type=Path, default=Path.cwd())
     compile_.add_argument("--ref", default="HEAD")
     compile_.add_argument("--images", type=Path, default=Path("/home/container"))
+    compile_.add_argument("--hal", type=Path, default=Path("/opt/omnibci-ci/hal_stm32"))
     compile_.add_argument("--ci", action="store_true", help="check Actions identity and emit outputs")
     args = parser.parse_args()
     try:

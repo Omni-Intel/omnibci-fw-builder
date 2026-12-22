@@ -27,11 +27,14 @@ def builder_revision() -> str:
     return resolve(ROOT, "HEAD") if (ROOT / ".git").exists() else "local"
 
 
-def compile_board(image: Path, tmp: Path, cache: Path, board: str, version: str, log: Path) -> None:
+def compile_board(image: Path, tmp: Path, cache: Path, board: str, version: str, log: Path,
+                  *, hal: Path | None = None) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     for part in ("session", "build", "home"):
         (tmp / part).mkdir()
-    for path in (tmp, cache, ROOT):
+    if hal is not None and not (hal / ".git").is_dir():
+        raise ValueError("Missing pinned STM32 HAL checkout")
+    for path in (tmp, cache, ROOT, image, hal):
         if any(char in str(path) for char in ":,\n"):
             raise ValueError("Unsupported Apptainer bind path")
     command = [
@@ -56,18 +59,18 @@ def compile_board(image: Path, tmp: Path, cache: Path, board: str, version: str,
         f"{tmp}/build:/build",
         "--bind",
         f"{cache}:/ccache",
-        "--bind",
-        f"{ROOT}/firmware/compile.sh:/compile.sh:ro",
         "--env",
         "CCACHE_DIR=/ccache",
         "--env",
         "CCACHE_MAXSIZE=1G",
-        image,
-        "bash",
-        "/compile.sh",
-        board,
-        version,
     ]
+    if hal is None:
+        command.extend(["--bind", f"{ROOT}/firmware/compile.sh:/compile.sh:ro",
+                        image, "bash", "/compile.sh", board, version])
+    else:
+        command.extend(["--bind", f"{ROOT}/firmware/ncs.py:/ncs.py:ro",
+                        "--bind", f"{hal}:/extra/hal_stm32:ro",
+                        image, "python3", "-IB", "/ncs.py", version])
     # Pass no workflow token, SSH agent, APPTAINER_BIND or other caller configuration.
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp / "home")}
     with log.open("wb") as stream:
@@ -101,8 +104,9 @@ def compile_board(image: Path, tmp: Path, cache: Path, board: str, version: str,
 
 
 def build(
-    project: Project, board: str, repo: Path, commit: str, state: Path, images: Path, ci: bool
-) -> Path:
+    project: Project, board: str, repo: Path, commit: str, state: Path, images: Path, ci: bool,
+    *, hal: Path = Path("/opt/omnibci-ci/hal_stm32"),
+) -> Path | None:
     image = images / project.image
     if not image.is_file():
         raise ValueError(f"Missing toolchain {image}")
@@ -122,7 +126,7 @@ def build(
     else:
         parent_cache = state / "cache"
     parent = state / "archive" / board / commit
-    parent.mkdir(parents=True, exist_ok=True)
+    state.mkdir(parents=True, exist_ok=True)
     dest = parent / run
     if dest.exists():
         raise FileExistsError(dest)
@@ -135,6 +139,18 @@ def build(
         else:
             export(repo, commit, tmp / "src")
         version = project.version(lambda name: (tmp / "src" / name).read_text(encoding="utf-8"))
+        if project.ncs:
+            # Keep intermediates, test signatures, logs and ccache job-local.
+            compile_board(image, tmp, tmp / "ccache", board, version, tmp / "build.log", hal=hal)
+            print(f"Verified {version} with NCS {project.ncs} and temporary CI keys")
+            if ci:
+                with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+                    print(f"**NCS {project.ncs}** · {version} · {slot()}\n\n"
+                          f"Source {commit} · Builder {builder_revision()}\n\n"
+                          "Verified 8 files and 4 MCUboot signatures with temporary test keys. "
+                          "No flashable artifacts retained. No hardware tests.", file=summary)
+            return None
+        parent.mkdir(parents=True, exist_ok=True)
         metadata = {
             "commit": commit,
             "ref": ref,

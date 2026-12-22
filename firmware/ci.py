@@ -79,11 +79,11 @@ def gate(project: Project, repo: Path | None, event: str, ref_type: str, sha: st
             src = Path(tmp) / "src"
             snapshot(project, sha, src, token)
             version = project.version(lambda name: (src / name).read_text(encoding="utf-8"))
-        return not tag_matches(project, "v" + version.removeprefix("V"), sha, token)
+        return not tag_matches(project, project.version_tag(version), sha, token)
     if resolve(repo, "HEAD") != sha:
         raise ValueError("Gate checkout does not match the pushed commit")
     version = project.version(lambda path: git(repo, "show", f"{sha}:{path}"))
-    expected = "v" + version.removeprefix("V")
+    expected = project.version_tag(version)
     tags = git(repo, "tag", "--points-at", sha).splitlines()
     return expected not in tags
 

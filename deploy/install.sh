@@ -10,6 +10,8 @@ cd "$(dirname "$0")/.."
 base=/opt/omnibci-fw-builder/pool
 images=/opt/omnibci-ci/images
 sif=esp-idf_v6.1.1.sif
+[[ -r $images/ncs_v3.4.1.sif && -r /opt/omnibci-ci/hal_stm32/.git/HEAD ]] ||
+    { echo "Run prepare-ncs.sh before installing" >&2; exit 1; }
 [[ $(basename "$image") == "$sif" && $expected =~ ^[a-f0-9]{64}$ ]]
 [[ -f REVISION && $(<REVISION) =~ ^[a-f0-9]{40}$ ]] || { echo "Missing source bundle REVISION" >&2; exit 1; }
 [[ -d $deps/lib && -d $deps/actions ]]

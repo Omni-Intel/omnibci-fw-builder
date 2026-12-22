@@ -42,6 +42,8 @@ def receive(stream, root: Path) -> None:
         raise ValueError("Missing archive header")
     name, board, commit, run, files = json.loads(header)
     project = PROJECTS[name]
+    if project.ncs:
+        raise ValueError("Test-signed firmware must not enter the archive")
     if (board not in project.boards or not re.fullmatch("[0-9a-f]{40}", commit)
             or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", run)):
         raise ValueError("Invalid archive destination")

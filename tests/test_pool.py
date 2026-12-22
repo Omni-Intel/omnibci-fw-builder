@@ -37,14 +37,15 @@ class PoolTests(unittest.TestCase):
                 os.environ["OMNI_FW_SLOT"] = name
                 for project in PROJECTS:
                     paths.add(state_dir(project))
-            self.assertEqual(len(paths), 4)
+            self.assertEqual(len(paths), 2 * len(PROJECTS))
             os.environ["OMNI_FW_SLOT"] = "../projects"
             with self.assertRaises(ValueError):
                 slot()
 
     def test_clean_workspace_preserves_sibling_and_configuration(self):
         root = self.root / "tr-fw-01"
-        for folder in ("home", "jobs", "runner/_work/omnibci-fw-esp32", "runner/_work/omnibci-fw-esp32-v2"):
+        for folder in ("home", "jobs", "runner/_work/omnibci-fw-esp32", "runner/_work/omnibci-fw-esp32-v2",
+                       "runner/_work/omnibci-fw-stm32"):
             (root / folder).mkdir(parents=True)
             (root / folder / "scratch").touch()
         keep = (root / "runner/.runner", self.root / "other")

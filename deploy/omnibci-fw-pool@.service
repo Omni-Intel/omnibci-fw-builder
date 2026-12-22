@@ -15,6 +15,8 @@ ExecStartPre=/usr/bin/test -x /var/lib/github-runner/app/fw
 ExecStartPre=/usr/bin/test ! -e /run/docker.sock
 ExecStartPre=/usr/bin/test ! -e /var/lib/github-runner/.ssh
 ExecStartPre=/usr/bin/test -r /home/container/esp-idf_v6.1.1.sif
+ExecStartPre=/usr/bin/test -r /home/container/ncs_v3.4.1.sif
+ExecStartPre=/usr/bin/test -r /opt/omnibci-ci/hal_stm32/.git/HEAD
 ExecStart=/usr/bin/env -i \
     PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
     HOME=/var/lib/github-runner/runners/%i/home \
@@ -47,6 +49,7 @@ BindPaths=/var/lib/github-runner/runners/%i /var/lib/github-runner/cache/%i
 BindReadOnlyPaths=/run/omnibci-fw-archive.sock
 BindReadOnlyPaths=/opt/omnibci-fw-builder/pool/app:/var/lib/github-runner/app
 BindReadOnlyPaths=/opt/omnibci-ci/images/esp-idf_v6.1.1.sif:/home/container/esp-idf_v6.1.1.sif
+BindReadOnlyPaths=/opt/omnibci-ci/images/ncs_v3.4.1.sif:/home/container/ncs_v3.4.1.sif
 InaccessiblePaths=-/mnt -/srv -/media
 RestrictSUIDSGID=yes
 LimitCORE=0

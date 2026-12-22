@@ -1,12 +1,12 @@
 # 部署组织级固件 Runner 池
 
-GitHub 按工具链分配任务。两个常驻实例都能编译 Legacy、V1 和 V2。每个实例同时执行一个任务，分别限制为 12 核 CPU 时间、16 GiB 内存和 768 个任务。节点使用锁定密码的系统账户 `github-runner`，不需要登录、SSH 密钥、Docker、sudo 或 linger。
+GitHub 按工具链分配任务。两个常驻实例都能编译 Legacy、V1、V2 和 STM32 完整矩阵。每个实例同时执行一个任务，分别限制为 12 核 CPU 时间、16 GiB 内存和 768 个任务。节点使用锁定密码的系统账户 `github-runner`，不需要登录、SSH 密钥、Docker、sudo 或 linger。
 
 ## 访问策略
 
-在组织的 **Settings → Actions → Runner groups** 中创建 `omnibci-firmware`。选择 **Selected repositories**，只授权两个私有仓库 `Omni-Intel/omnibci-fw-esp32` 和 `Omni-Intel/omnibci-fw-esp32-v2`，禁止公共仓库。保留原有默认组策略。管理端的细粒度 Token 需要组织级 Self-hosted runners 读写权限。注册时只向节点传入短期注册令牌。
+在组织的 **Settings → Actions → Runner groups** 中创建 `omnibci-firmware`。选择 **Selected repositories**，只授权三个私有仓库 `Omni-Intel/omnibci-fw-esp32`、`Omni-Intel/omnibci-fw-esp32-v2` 和 `Omni-Intel/omnibci-fw-stm32`，禁止公共仓库。保留原有默认组策略。管理端的细粒度 Token 需要组织级 Self-hosted runners 读写权限。注册时只向节点传入短期注册令牌。
 
-两个仓库的 gate 和 build 任务均使用以下调度配置。原仓库级标签已停用，旧分支应同步工作流。
+两个 ESP32 仓库的 gate 和 build 使用以下配置。STM32 使用同一组，将 labels 改为 `ncs-3-4-1`。原仓库级标签已停用，旧分支应同步工作流。
 
 ```yaml
 runs-on:
@@ -14,7 +14,7 @@ runs-on:
   labels: esp-idf-6-1-1
 ```
 
-[项目清单](../firmware/targets.toml)记录仓库全名、不可变 ID、板型及 ESP-IDF 版本。启动钩子比对 GitHub 事件及项目清单，拒绝来自其他仓库的 PR。gate 和 build 分别复查项目身份。仓库重建或更名后须重新审查授权和清单。
+[项目清单](../firmware/targets.toml)记录仓库全名、不可变 ID、板型及工具链版本。启动钩子比对 GitHub 事件及项目清单，拒绝来自其他仓库的 PR。gate 和 build 分别复查项目身份。仓库重建或更名后须重新审查授权和清单。
 
 常驻 Runner 共用一个 Linux 账户。工作流能执行代码，仅允许同一信任范围内的项目使用这个组。保护工作流文件，禁止传入生产签名密钥。实例之间通过 systemd 隔离，任务前后清空项目工作区、临时结果和专用 HOME。工具链与编译缓存会复用。清理不能替代每次任务重建虚拟机。参阅 [GitHub 安全指南](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners)。
 
@@ -26,6 +26,8 @@ runs-on:
 - 准备管理员控制的依赖目录 `$deps`，其中 `lib/` 和 `actions/` 可为空。openSUSE 缺少 ICU 时，使用 `zypper download` 获取匹配的 libicu77 和 libicu77-ledata，用 `rpm -K` 验签后将真实库文件和 icudt77l.dat 提取至 lib/。可将固定版本的官方 Action 包存放到 `actions/actions_checkout/<提交>.tar.gz` 和 `actions/actions_upload-artifact/<提交>.tar.gz`。
 - 从 GitHub 的组织 Runner 页面核对 Linux x64 安装包和 SHA-256。以下命令使用 Bash，变量分别指定可信的绝对路径和校验值。
 
+先准备 NCS。管理员用普通账户执行 [prepare-ncs.sh](prepare-ncs.sh)，通过 sudo 安装已核对 SHA-256 的独立只读 SIF 和固定提交的 HAL Git 副本。参数依次为 `ncs_v3.4.1.sif`、可信 SHA-256、可信的本地 HAL 仓库目录。脚本不覆盖已有副本。HAL 锁定提交须与固件仓库的 `NCS_REVISIONS.json` 一致。不要复制生产密钥。
+
 从审查过的 Git 提交导出。安装会拒绝覆盖正在工作的池。原仓库级实例可以继续运行，迁移期间使用相同的 ESP-IDF 镜像。
 
 ```bash
@@ -34,6 +36,7 @@ python3 -B -m unittest discover -s tests
 stage=$(mktemp -d)
 git archive HEAD fw firmware deploy | tar -xC "$stage"
 git rev-parse HEAD > "$stage/REVISION"
+bash "$stage/deploy/prepare-ncs.sh" "$ncs_image" "$ncs_sha256" "$hal_repo"
 sudo bash "$stage/deploy/install.sh" "$image" "$image_sha256" "$deps"
 sudo systemctl enable --now omnibci-fw-archive.socket
 ```
@@ -54,12 +57,15 @@ done
 
 扩容时先执行 `sudo bash "$stage/deploy/account.sh" tr-fw-03`，再单独注册和启动新实例。脚本拒绝覆盖已存在的 Runner 目录。仅在确认同名实例已经离线且应当替换时追加 `--replace`。
 
+更新现有节点时，先按文末升级流程更新 Builder 和服务，确认每个实例都能读取两份 SIF 及 HAL，再在 GitHub 中为这两个实例追加 `ncs-3-4-1` 标签并授权 STM32 仓库。保留原有 ESP-IDF 标签。STM32 仅在任务临时目录编译，成功摘要见 Actions，无固件归档。
+
 ## 目录与归档
 
 | 路径 | 用途 |
 | --- | --- |
 | `/opt/omnibci-fw-builder/pool/{app,lib,actions}` | root 维护的构建程序、依赖和 Action 缓存 |
-| `/opt/omnibci-ci/images` | root 维护的镜像，服务只读挂载指定 SIF |
+| `/opt/omnibci-ci/images` | root 维护的镜像，服务只读挂载 ESP-IDF 和 NCS SIF |
+| `/opt/omnibci-ci/hal_stm32` | 固定提交的只读 HAL，保留独立 Git 元数据 |
 | `/var/lib/github-runner/runners/<实例>` | Runner 凭据、检出目录、临时 HOME 和 jobs |
 | `/var/lib/github-runner/cache/<实例>/<项目>/<板型>` | 并发任务独立使用的编译缓存 |
 | `/var/lib/github-runner/projects/<项目>/{archive,failed}` | 归档服务和定时清理服务使用的持久数据 |
@@ -68,7 +74,7 @@ Runner 只能挂载自身实例与缓存。构建成功后，通过本机 Unix �
 
 ## 切换与回退
 
-全新安装直接启用清理服务。迁移时先在开发分支验证池的并行构建、单实例接管、下载包及隔离。两个仓库默认分支都已切换、原实例空闲后再执行以下命令。
+全新安装直接启用清理服务。迁移时先在开发分支验证池的并行构建、单实例接管、下载包及隔离。两个 ESP32 仓库默认分支都已切换、原实例空闲后再执行以下命令。
 
 ```bash
 sudo systemctl stop omnibci-fw-retention.timer omnibci-fw@esp32{,-v2}.service

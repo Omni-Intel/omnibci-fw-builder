@@ -1,16 +1,17 @@
 # OmniBCI Firmware Builder
 
-在 Linux 上按 Git 提交编译 ESP32-C3 固件。GitHub Actions 选择板型、展示日志、提供下载。构建器在无外网的 Apptainer 容器里运行主机测试和 ESP-IDF，将通过校验的开发包归档到编译节点。
+在 Linux 上按 Git 提交编译 ESP32-C3 和 STM32 系列固件。构建器在无外网的 Apptainer 容器中运行。ESP32 开发包通过校验后归档并提供下载，STM32 只提供 CI 验证摘要。
 
 | 项目 | 固件仓库 | 板型 | 设备 |
 | --- | --- | --- | --- |
 | `esp32` | [omnibci-fw-esp32](https://github.com/Omni-Intel/omnibci-fw-esp32) | `legacy` | 旧版 OmniBCI-8CH |
 | `esp32` | 同上 | `v1` | EEG-8-V1 |
 | `esp32-v2` | [omnibci-fw-esp32-v2](https://github.com/Omni-Intel/omnibci-fw-esp32-v2) | `v2` | EEG-8-V2 |
+| `stm32` | [omnibci-fw-stm32](https://github.com/Omni-Intel/omnibci-fw-stm32) | `release` | 两个 STM32 变体、E73、Dongle |
 
-**先核对实物，再选固件。** 三种板型不能混刷。产物未做生产签名或实板验收，流水线不烧录、不访问串口、不创建 Release。
+**先核对实物，再选固件。** 不同板型不能混刷。产物未做生产签名或实板验收，流水线不烧录、不访问串口、不创建 Release。
 
-## 获取固件
+## 获取 ESP32 固件
 
 打开对应固件仓库的 **Actions**，按提交找到成功的运行，在 **Artifacts** 下载带板型、完整 SHA 和运行次数的 ZIP。GitHub 保留 7 天。PR 测试使用 GitHub 的合并提交，分支推送使用分支提交。需要复现一个分支提交时，请核对 `manifest.json` 中的 `commit`。
 
@@ -23,7 +24,17 @@
 | `*-manifest.json` | Legacy 和 V1 的固件仓库原始清单 |
 | `SHA256SUMS` | 对解压后的文件执行 `sha256sum -c SHA256SUMS` |
 
-## 本地构建
+## STM32 编译验证
+
+使用 [NCS v3.4.1 镜像和配套 HAL](deploy/README.md#准备与安装)。本地可以指定镜像目录和独立 HAL 检出目录。
+
+```bash
+./fw build stm32 --repo ../omnibci-fw-stm32 --images ./images --hal /opt/omnibci-ci/hal_stm32
+```
+
+[验证程序](firmware/ncs.py)为 STM32、E73 和 Dongle 各生成一把临时测试密钥，运行 `build.py --target release --no-archive`。校验两个电池采样变体（含状态日志与不含状态日志）和共用无线固件的 8 份文件及 4 个 MCUboot 签名。输出仅供 CI 验证。临时密钥、编译目录和缓存随任务清理，固件不上传、不归档。设备升级仍需单独使用受信任密钥构建。
+
+## ESP32 本地构建
 
 需要 Linux、Python 3.12+、Git、Apptainer 和 [ESP-IDF SIF](https://github.com/Omni-Intel/container-images/tree/main/apptainer)。当前配置见 [targets.toml](firmware/targets.toml)。将 `esp-idf_v6.1.1.sif` 放入 `/home/container` 或用 `--images` 指定目录。
 
@@ -54,7 +65,9 @@ $OMNI_FW_ROOT/<project>/
 
 CI 通过 GitHub API 下载本次提交的源码包，核对归档头的完整提交 ID，并拒绝链接和目录穿越。分支去重查询精确标签并解析附注标签。
 
-两个私有仓库共用组织组 `omnibci-firmware` 中的 `esp-idf-6-1-1` 实例。每个任务独立调度，Legacy 和 V1 可并行构建。工作流必须指定新组和工具链标签。旧分支须先同步工作流。
+三个私有仓库共用组织组 `omnibci-firmware`。ESP32 使用 `esp-idf-6-1-1`，STM32 使用 `ncs-3-4-1`。STM32 去重按三份 VERSION 精确匹配 `stm32-v<版本>_e73-v<版本>_dongle-v<版本>` 标签。每个任务独立调度，Legacy 和 V1 可并行构建。工作流必须指定新组和工具链标签。旧分支须先同步工作流。
+
+以下为 ESP32 流程。
 
 ```mermaid
 flowchart LR

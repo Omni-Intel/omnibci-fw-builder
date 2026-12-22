@@ -9,3 +9,9 @@ repository_id = 1479374803
 repository = "Omni-Intel/omnibci-fw-esp32-v2"
 idf = "v6.1.1"
 boards = { v2 = "EEG-8-V2" }
+
+[stm32]
+repository = "Omni-Intel/omnibci-fw-stm32"
+repository_id = 1392090406
+ncs = "v3.4.1"
+boards = { release = "STM32 × 2 / E73 / Dongle" }

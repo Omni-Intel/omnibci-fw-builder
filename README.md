@@ -48,7 +48,7 @@ $OMNI_FW_ROOT/<project>/
 └── cache/<board>/
 ```
 
-`OMNI_FW_ROOT` 默认是 `~/.local/share/omnibci-fw-builder`，本地运行号以 `local-` 开头。成功后才将结果目录整体移入归档。失败时保留编译日志。启用[节点归档清理](deploy/README.md#归档清理)后，PR 和普通分支保留 30 天，`main` 和 `master` 保留 180 天，标签永久保留。每个板型至少保留最近 10 次校验成功的 CI 构建。编译器缓存按板型隔离，单板上限为 1 GiB。
+系统服务使用 `/var/lib/github-runner`，查询节点归档请按[运维说明](deploy/README.md#验收与清理)指定数据目录。本地命令的 `OMNI_FW_ROOT` 默认是 `~/.local/share/omnibci-fw-builder`，本地运行号以 `local-` 开头。成功后才将结果目录整体移入归档。失败时保留编译日志。启用[节点归档清理](deploy/README.md#验收与清理)后，PR 和普通分支保留 30 天，`main` 和 `master` 保留 180 天，标签永久保留。每个板型至少保留最近 10 次校验成功的 CI 构建。编译器缓存按板型隔离，单板上限为 1 GiB。
 
 ## 自动编译
 

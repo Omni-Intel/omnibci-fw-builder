@@ -31,12 +31,15 @@ bash deploy/development-keys.sh --check
 install -d -m 0755 "$base" "$images"
 stage=$(mktemp -d "$base/.install-XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-mkdir -m 0755 "$stage"/{app,app/firmware,app/deploy,actions,lib}
-install -m 0755 fw "$stage/app/"
+mkdir -m 0755 "$stage"/{app,app/fw_builder,app/config,app/deploy,actions,lib}
+install -m 0755 fw-builder "$stage/app/"
 install -m 0644 REVISION "$stage/app/"
-install -m 0644 firmware/*.{py,toml,sh} "$stage/app/firmware/"
+install -m 0644 fw_builder/*.py "$stage/app/fw_builder/"
+install -m 0644 config/*.toml "$stage/app/config/"
+install -d -m 0755 /opt/omnibci-ci/trust
+install -m 0444 config/development.toml /opt/omnibci-ci/trust/development.toml
 install -m 0755 deploy/{guard,cleanup,register}.sh "$stage/app/deploy/"
-install -m 0644 deploy/retention.py "$stage/app/deploy/"
+install -m 0644 deploy/runner.path deploy/retention.py "$stage/app/deploy/"
 install -m 0644 deploy/omnibci-fw-retention.{service,timer} "$stage/app/deploy/"
 # Copy regular data only. Recreate the ICU SONAMEs without following links.
 for file in "$deps"/lib/{libicu*.so.*,icudt*l.dat}; do
@@ -68,4 +71,4 @@ done
 install -m 0644 deploy/omnibci-fw-{pool@.service,archive.socket,archive@.service} /etc/systemd/system/
 systemctl daemon-reload
 systemd-analyze verify omnibci-fw-pool@tr-fw-01.service omnibci-fw-archive.socket
-runuser -u github-runner -- "$base/app/fw" list
+runuser -u github-runner -- "$base/app/fw-builder" doctor

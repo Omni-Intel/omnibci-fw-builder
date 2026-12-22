@@ -6,10 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from firmware.ci import clean_slot, job_project, slot
-from firmware.cli import state_dir
-from firmware.projects import PROJECTS
-from firmware.publish import receive
+from fw_builder.security import clean_slot, job_project, slot
+from fw_builder.config import PROJECTS
 
 
 class PoolTests(unittest.TestCase):
@@ -30,15 +28,10 @@ class PoolTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     job_project()
 
-    def test_isolated_slots_and_projects(self):
-        paths = set()
-        with patch.dict(os.environ, OMNI_FW_ROOT=str(self.root)):
-            for name in ("tr-fw-01", "tr-fw-02"):
-                os.environ["OMNI_FW_SLOT"] = name
-                for project in PROJECTS:
-                    paths.add(state_dir(project))
-            self.assertEqual(len(paths), 2 * len(PROJECTS))
-            os.environ["OMNI_FW_SLOT"] = "../projects"
+    def test_slot_validation(self):
+        with patch.dict(os.environ, FW_BUILDER_SLOT="tr-fw-01"):
+            self.assertEqual(slot(), "tr-fw-01")
+            os.environ["FW_BUILDER_SLOT"] = "../projects"
             with self.assertRaises(ValueError):
                 slot()
 
@@ -60,24 +53,3 @@ class PoolTests(unittest.TestCase):
         (self.root / "jobs").symlink_to(self.root.parent)
         with self.assertRaises(ValueError):
             clean_slot(self.root)
-
-    def test_reject_invalid_transfers(self):
-        header = ["esp32", "v1", "a" * 40, "123-1", [["build.log", 2]]]
-        for index, bad in ((0, "../esp32"), (1, "v2"), (2, ".."), (3, "local-1"),
-                           (4, [["../file", 2]]), (4, [["build.log", 1 << 30]])):
-            msg = header.copy()
-            msg[index] = bad
-            with self.assertRaises((ValueError, KeyError)):
-                receive(io.BytesIO(json.dumps(msg).encode() + b"\nxx"), self.root)
-        for data in (b"x", b"xxx"):
-            with self.assertRaises(ValueError):
-                receive(io.BytesIO(json.dumps(header).encode() + b"\n" + data), self.root)
-        self.assertFalse(list(self.root.rglob("*.log")))
-
-    def test_failed_run_log_is_write_once(self):
-        header = ["esp32", "legacy", "a" * 40, "123-1", [["build.log", 2]]]
-        msg = json.dumps(header).encode() + b"\n"
-        receive(io.BytesIO(msg + b"ok"), self.root)
-        with self.assertRaises(FileExistsError):
-            receive(io.BytesIO(msg + b"no"), self.root)
-        self.assertEqual(next(self.root.rglob("123-1.log")).read_bytes(), b"ok")

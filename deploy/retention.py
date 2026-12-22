@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import json
 import os
 import re
 import stat
@@ -16,11 +15,10 @@ if __name__ == "__main__":
     # Import only from the installed builder when invoked with python -I.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from firmware.artifacts import read_file, verify
-from firmware.projects import PROJECTS, Project
+from fw_builder.archive import read_info, verify
+from fw_builder.config import PROJECTS, Project, label
 
 MIN_BUILDS = 10
-MANIFEST_LIMIT = 65536
 INVALID = (KeyError, TypeError, ValueError, FileNotFoundError, NotADirectoryError)
 
 
@@ -48,26 +46,15 @@ class Build:
         return self.created, int(run), int(attempt), self.path.parent.name
 
 
-def inspect_run(path: Path, project: Project, board: str, now: datetime) -> Build:
+def inspect_run(path: Path, project: Project, group: str, now: datetime) -> Build:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path:
         raise ValueError("Unexpected run directory")
-    dist = path / "dist"
-    if dist.is_symlink() or (dist / "manifest.json").is_symlink():
-        raise ValueError("Linked bundle or manifest")
-    raw = read_file(dist, "manifest.json", MANIFEST_LIMIT)
-    data = json.loads(raw)
-    if (
-        data["project"] != project.name
-        or data["repository"] != project.repository
-        or data["board"] != board
-        or data["commit"] != path.parent.name
-        or data["run"] != path.name
-        or data["signed"] is not bool(project.ncs)
-        or not isinstance(data["version"], str)
-        or not isinstance(data["artifacts"], dict)
-    ):
-        raise ValueError("Manifest does not match the CI archive")
+    data = read_info(path)
+    if (data["project"] != project.name or data["repository"] != project.repository
+            or data["name"] != group or data["commit"] != path.parent.name or data["run"] != path.name):
+        raise ValueError("Unexpected archive identity")
+    raw = (path / "build-info.json").read_bytes()
     created = datetime.fromisoformat(data["created_utc"])
     if created.utcoffset() != timedelta(0) or created > now:
         raise ValueError("Invalid UTC build time")
@@ -79,24 +66,9 @@ def inspect_run(path: Path, project: Project, board: str, now: datetime) -> Buil
 
 def verified_files(build: Build) -> set[str]:
     path = build.path
-    if {p.name for p in path.iterdir()} != {"dist", "build.log"} or not stat.S_ISREG(
-        (path / "build.log").lstat().st_mode
-    ):
+    if {p.name for p in path.iterdir()} != {"dist", "build-info.json"}:
         raise ValueError("Unexpected build contents")
-    dist = path / "dist"
-    if dist.resolve(strict=True) != dist or any(not stat.S_ISREG(p.lstat().st_mode) for p in dist.iterdir()):
-        raise ValueError("Unexpected bundle contents")
-    manifest = verify(dist)
-    outputs = manifest["artifacts"]
-    if PROJECTS[manifest["project"]].ncs:
-        return {outputs["release"]["file"], "manifest.json", "SHA256SUMS"}
-    kinds = {"factory", "ota", "symbols"}
-    if manifest["board"] != "v2":
-        kinds.add("board_manifest")
-    files = {outputs[key]["file"] for key in kinds} | {"manifest.json", "SHA256SUMS"}
-    if set(outputs) != kinds or {p.name for p in dist.iterdir()} != files:
-        raise ValueError("Bundle contains unrecognized files")
-    return files
+    return set(verify(path)["files"])
 
 
 @contextmanager
@@ -113,30 +85,30 @@ def remove_run(build: Build, files: set[str]) -> None:
     path = build.path
     with directory(path.parent) as commit, directory(path.name, commit) as run:
         info = os.fstat(run)
-        if (info.st_dev, info.st_ino) != build.identity or set(os.listdir(run)) != {"dist", "build.log"}:
+        if (info.st_dev, info.st_ino) != build.identity or set(os.listdir(run)) != {"dist", "build-info.json"}:
             raise RuntimeError("Run changed during pruning")
+        fd = os.open("build-info.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=run)
+        with os.fdopen(fd, "rb") as stream:
+            digest = hashlib.sha256(stream.read(65537)).digest()
         with directory("dist", run) as dist:
-            fd = os.open("manifest.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dist)
-            with os.fdopen(fd, "rb") as stream:
-                digest = hashlib.sha256(stream.read(MANIFEST_LIMIT + 1)).digest()
             if digest != build.digest or set(os.listdir(dist)) != files:
                 raise RuntimeError("Bundle changed during pruning")
             for name in files:
                 os.unlink(name, dir_fd=dist)
         os.rmdir("dist", dir_fd=run)
-        os.unlink("build.log", dir_fd=run)
+        os.unlink("build-info.json", dir_fd=run)
         os.rmdir(path.name, dir_fd=commit)
     # A build may already be using the same commit directory for a new run.
 
 
-def prune_board(root: Path, project: Project, board: str, now: datetime, apply: bool) -> int:
+def prune_group(root: Path, project: Project, group: str, now: datetime, apply: bool) -> int:
     import fcntl
 
-    folder = root / project.name / "archive" / board
+    folder = root / project.name / "archive" / group
     if not folder.exists():
         return 0
     if folder.resolve(strict=True) != folder:
-        raise ValueError(f"Refusing linked board directory {folder}")
+        raise ValueError(f"Refusing linked group directory {folder}")
     builds = []
     skipped = protected = expired = removed = 0
     with directory(folder) as lock:
@@ -150,7 +122,7 @@ def prune_board(root: Path, project: Project, board: str, now: datetime, apply: 
                     skipped += 1
                     continue
                 try:
-                    builds.append(inspect_run(path, project, board, now))
+                    builds.append(inspect_run(path, project, group, now))
                 except INVALID as exc:
                     print(f"Skip {path!s} ({exc!r})", file=sys.stderr)
                     skipped += 1
@@ -161,7 +133,7 @@ def prune_board(root: Path, project: Project, board: str, now: datetime, apply: 
             try:
                 # Validate the ten newest usable builds and every deletion candidate.
                 files = verified_files(build)
-                if inspect_run(build.path, project, board, now) != build:
+                if inspect_run(build.path, project, group, now) != build:
                     raise ValueError("Run changed during verification")
             except INVALID as exc:
                 print(f"Skip {build.path!s} ({exc!r})", file=sys.stderr)
@@ -178,7 +150,7 @@ def prune_board(root: Path, project: Project, board: str, now: datetime, apply: 
             print(f"{action} {build.path.relative_to(root)} {build.ref!r} {build.created.isoformat()}")
 
     print(
-        f"{project.name}/{board} protected={protected} expired={expired} removed={removed} skipped={skipped}"
+        f"{project.name}/{group} protected={protected} expired={expired} removed={removed} skipped={skipped}"
     )
     return removed
 
@@ -188,11 +160,13 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true", help="remove expired builds after verification")
     args = parser.parse_args()
     now = datetime.now(UTC)
-    root = Path(os.getenv("OMNI_FW_ROOT", "~/.local/share/omnibci-fw-builder")).expanduser()
+    root = Path(os.getenv("FW_BUILDER_ARCHIVES", "~/.local/share/omnibci-fw-builder")).expanduser()
     print("Applying archive retention" if args.apply else "Preview only. No files will be removed.")
     for project in PROJECTS.values():
-        for board in project.boards:
-            prune_board(root, project, board, now, args.apply)
+        parent = root / project.name / "archive"
+        if parent.exists():
+            for folder in parent.iterdir():
+                prune_group(root, project, label(folder.name), now, args.apply)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ Description=Prune expired OmniBCI firmware archives
 Type=oneshot
 User=github-runner
 Group=github-runner
-Environment=OMNI_FW_ROOT=/var/lib/github-runner/projects
+Environment=FW_BUILDER_ARCHIVES=/var/lib/github-runner/projects
 ExecStart=/usr/bin/python3 -IBu /opt/omnibci-fw-builder/pool/app/deploy/retention.py --apply
 TimeoutStartSec=30min
 Nice=10
@@ -23,8 +23,6 @@ ProtectSystem=strict
 InaccessiblePaths=-/opt/omnibci-ci/keys
 ProtectHome=yes
 TemporaryFileSystem=/var/lib/github-runner:ro /run:ro
-BindPaths=/var/lib/github-runner/projects/stm32/archive
-BindPaths=/var/lib/github-runner/projects/esp32/archive
-BindPaths=/var/lib/github-runner/projects/esp32-v2/archive
+BindPaths=/var/lib/github-runner/projects
 InaccessiblePaths=-/mnt -/srv -/media
 RestrictSUIDSGID=yes

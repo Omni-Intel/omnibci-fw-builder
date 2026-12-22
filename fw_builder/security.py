@@ -1,14 +1,12 @@
-"""Gate branch/tag duplicates and validate jobs assigned to the firmware pool."""
+"""Actions repository identity, event allowlist and slot cleanup."""
 
 import json
 import os
 import re
 import shutil
-import tempfile
 from pathlib import Path
 
-from .github import snapshot, tag_matches
-from .projects import PROJECTS, Project, git, resolve
+from .config import PROJECTS, Project
 
 
 def allowed_event(project: Project, event: str, payload: dict) -> bool:
@@ -32,7 +30,7 @@ def job_project() -> Project:
 
 
 def slot() -> str:
-    name = os.environ["OMNI_FW_SLOT"]
+    name = os.environ["FW_BUILDER_SLOT"]
     if not re.fullmatch(r"tr-fw-[0-9]{2}", name):
         raise ValueError("Unknown firmware runner")
     return name
@@ -68,34 +66,3 @@ def guard(*, completed: bool = False) -> None:
         # The runner creates this working directory before executing its start hook.
         repo = os.environ["GITHUB_REPOSITORY"].split("/")[1]
         (root / "runner" / "_work" / repo / repo).mkdir(parents=True, exist_ok=True)
-
-
-def gate(project: Project, repo: Path | None, event: str, ref_type: str, sha: str) -> bool:
-    if event != "push" or ref_type != "branch":
-        return True
-    if repo is None:
-        token = os.environ.pop("OMNI_GITHUB_TOKEN")
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "src"
-            snapshot(project, sha, src, token)
-            version = project.version(lambda name: (src / name).read_text(encoding="utf-8"))
-        return not tag_matches(project, project.version_tag(version), sha, token)
-    if resolve(repo, "HEAD") != sha:
-        raise ValueError("Gate checkout does not match the pushed commit")
-    version = project.version(lambda path: git(repo, "show", f"{sha}:{path}"))
-    expected = project.version_tag(version)
-    tags = git(repo, "tag", "--points-at", sha).splitlines()
-    return expected not in tags
-
-
-def emit_gate(project: Project, board: str) -> None:
-    boards = project.select(board)
-    run = gate(
-        project,
-        None,
-        os.environ["GITHUB_EVENT_NAME"],
-        os.environ["GITHUB_REF_TYPE"],
-        os.environ["GITHUB_SHA"],
-    )
-    print(f"should_run={str(run).lower()}")
-    print(f"boards={json.dumps(boards)}")

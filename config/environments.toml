@@ -1,0 +1,13 @@
+[environments."esp-idf-v6.1.1"]
+image = "esp-idf_v6.1.1.sif"
+sha256 = "4bc5f7ddd51f34257cd96533e4aa869f640ac134e721200fb565927b521d18b7"
+network = false
+cache = true
+jobs = 8
+
+[environments."ncs-v3.4.1"]
+image = "ncs_v3.4.1.sif"
+sha256 = "1efdb0640a5a960e190418bbd266bbaa165790a7f74d47c70ef2dbb6d62515b3"
+network = false
+cache = false
+jobs = 8

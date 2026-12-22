@@ -1,0 +1,14 @@
+[project]
+name = "fw-builder"
+version = "1.0.0"
+requires-python = ">=3.12"
+description = "Offline runner environments and content-checked artifact storage"
+
+[project.scripts]
+fw-builder = "fw_builder.cli:main"
+
+[tool.setuptools]
+packages = ["fw_builder"]
+
+[tool.setuptools.data-files]
+"etc/fw-builder" = ["config/*.toml"]

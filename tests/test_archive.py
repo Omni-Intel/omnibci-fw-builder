@@ -1,0 +1,81 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+from deploy.retention import lifetime, prune_group
+from fw_builder.archive import inventory, verify
+from fw_builder.config import PROJECTS, environment, revision
+from fw_builder.publish import receive
+
+
+@unittest.skipUnless(os.name == "posix", "Linux node")
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.dist = self.root / "dist"
+        self.dist.mkdir()
+        (self.dist / "custom.dat").write_bytes(b"hello")
+        self.project = p = next(iter(PROJECTS.values()))
+        env = p.environments[0]
+        cfg, _ = environment(p, env)
+        self.info = dict(name="new-target", project=p.name, repository=p.repository, run="1-1",
+                         environment=env, image_sha256=cfg["sha256"], commit="a"*40, ref="refs/heads/dev/test",
+                         builder_commit=revision(), files=inventory(self.dist))
+
+    def send(self, body=b"hello"):
+        receive(io.BytesIO(json.dumps(self.info).encode() + b"\n" + body), self.root)
+
+    def test_reject_bad_transfer(self):
+        for body in (b"hell", b"helloo", b"jello"):
+            with self.assertRaises(ValueError):
+                self.send(body)
+        for field in ("commit", "name", "run", "project", "image_sha256", "repository"):
+            with patch.dict(self.info, {field: "../bad"}), self.assertRaises((KeyError, ValueError)):
+                self.send()
+        self.assertFalse(list(self.root.rglob("build-info.json")))
+
+    def test_file_safety(self):
+        for name in ("bad/name", "a.pem", "sym"):
+            p = self.dist / name
+            if name == "sym":
+                p.symlink_to("/etc/passwd")
+            elif name == "a.pem":
+                os.link(self.dist / "custom.dat", p)
+            else:
+                p.parent.mkdir()
+            with self.assertRaises(ValueError):
+                inventory(self.dist)
+            if name == "bad/name":
+                p.parent.rmdir()
+            else:
+                p.unlink()
+
+    def test_storage_and_tampering(self):
+        self.send()
+        path = next(self.root.rglob("build-info.json")).parent
+        self.assertEqual(verify(path)["files"], self.info["files"])
+        with self.assertRaises(OSError):
+            self.send()
+        (path / "dist/custom.dat").write_bytes(b"jello")
+        with self.assertRaises(ValueError):
+            verify(path)
+
+    def test_retention_limits(self):
+        for i in range(12):
+            self.info["run"] = f"{i+1}-1"
+            self.send()
+        args = (self.root, self.project, "new-target", datetime.now(UTC) + timedelta(days=31))
+        self.assertEqual(prune_group(*args, False), 0)
+        self.assertEqual(prune_group(*args, True), 2)
+        self.assertEqual(len(list(self.root.rglob("build-info.json"))), 10)
+        self.assertEqual(lifetime("refs/heads/master"), timedelta(days=180))
+        self.assertEqual(lifetime("refs/heads/main"), timedelta(days=180))
+        self.assertIsNone(lifetime("refs/tags/v2"))
+        self.assertEqual(lifetime("refs/pull/42/merge"), timedelta(days=30))

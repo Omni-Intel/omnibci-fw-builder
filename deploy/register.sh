@@ -10,7 +10,7 @@ expected=${3:?Runner checksum required}
 [[ $# == 3 || ( $# == 4 && $4 == --replace ) ]]
 base=/opt/omnibci-fw-builder/pool
 instance=/var/lib/github-runner/runners/$slot
-test -x "$base/app/fw"
+test -x "$base/app/fw-builder"
 if systemctl is-active --quiet "omnibci-fw-pool@$slot.service"; then
     echo "Stop the runner before registering" >&2
     exit 1

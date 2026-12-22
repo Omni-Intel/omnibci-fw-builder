@@ -1,0 +1,81 @@
+"""Run an argument vector in the selected offline environment."""
+
+import json
+import os
+import signal
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .archive import inventory
+from .config import RESOURCES, environment, revision
+
+
+def command(job, name, argv, scratch, secrets=False, verify=False):
+    cfg, image = environment(job.project, name)
+    if not argv or (verify and secrets):
+        raise ValueError("Invalid verification options or missing command")
+    if not image.is_file() or image.is_symlink():
+        raise ValueError("Missing trusted image")
+    shared = scratch if verify else job.path
+    build = shared / "build"
+    cache = job.cache / name if cfg["cache"] and not verify else shared / "cache"
+    mounts = [(job.src, "/src", True), (build, "/build", False), (job.dist, "/out", verify),
+              (cache, "/ccache", False)]
+    for resource in job.project.resources:
+        item = RESOURCES[resource]
+        if item.get("secret") and not secrets:
+            continue
+        if item["readonly"] is not True:
+            raise ValueError("Resource must be read-only")
+        mounts.append((Path(item["source"]), item["target"], True))
+    for folder in (build, cache, scratch / "session", scratch / "home"):
+        if folder.resolve() != folder:
+            raise ValueError("Linked workspace")
+        folder.mkdir(parents=True, exist_ok=True)
+    args = ["apptainer", "run", "--userns", "--net", "--network", "none", "--containall",
+            "--cleanenv", "--no-eval", "--no-mount", "hostfs,bind-paths",
+            "--workdir", str(scratch / "session"), "--pwd", "/src"]
+    for source, target, readonly in mounts:
+        if source.resolve(strict=True) != source or any(c in str(source) + target for c in ":,\n"):
+            raise ValueError("Invalid bind path")
+        args.extend(["--bind", f"{source}:{target}" + (":ro" if readonly else "")])
+    variables = dict(SOURCE_DIR="/src", BUILD_DIR="/build", OUTPUT_DIR="/out", CACHE_DIR="/ccache",
+                     JOBS=cfg["jobs"], ENV=name, COMMIT=job.commit, REPOSITORY=job.project.repository,
+                     RUN_ID=job.run.split("-")[0], RUN_ATTEMPT=job.run.split("-")[1],
+                     RUNNER=job.slot, REVISION=revision(), IMAGE_SHA256=cfg["sha256"])
+    for key, value in variables.items():
+        args.extend(["--env", f"FW_BUILDER_{key}={value}"])
+    args.extend(["--env", "CCACHE_DIR=/ccache", "--env", "CCACHE_MAXSIZE=1G"])
+    return [*args, str(image), *argv]
+
+
+def execute(job, name, argv, *, secrets=False, verify=False):
+    job.report.unlink(missing_ok=True)
+    before = inventory(job.dist) if verify else None
+    with tempfile.TemporaryDirectory(dir=job.path) as tmp:
+        scratch = Path(tmp)
+        args = command(job, name, argv, scratch, secrets, verify)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(scratch / "home")}
+        # Never expose secret-bearing output. Suppress Actions commands in compiler text.
+        marker = os.urandom(16).hex()
+        print(f"::stop-commands::{marker}", flush=True)
+        try:
+            with subprocess.Popen(args, cwd=tmp, env=env, start_new_session=True,
+                                  stdout=subprocess.DEVNULL if secrets else None,
+                                  stderr=subprocess.STDOUT) as proc:
+                try:
+                    status = proc.wait(timeout=1200)
+                except BaseException:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    raise
+        finally:
+            print(f"::{marker}::", flush=True)
+    if status:
+        return status if status > 0 else 128 - status
+    if verify:
+        if before != inventory(job.dist):
+            raise ValueError("Output changed during verification")
+        job.report.write_text(json.dumps({"environment": name, "files": before}))
+    return 0

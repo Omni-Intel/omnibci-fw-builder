@@ -38,3 +38,13 @@ steps:
 ## 开发
 
 使用 Linux、Python 3.12+ 和标准库。运行 `python3 -B -m unittest discover -s tests`。环境定义、访问策略和资源分别位于 [environments.toml](config/environments.toml)、[access.toml](config/access.toml) 和 [resources.toml](config/resources.toml)。生产节点使用审查过的 Git 源码包部署。
+
+## 交叉编译
+
+| 仓库 | 构建环境 | 额外挂载 |
+|---|---|---|
+| stm32-wifi | `arm-gnu-v14.2.1`、`esp-idf-v6.1.1` | 无 |
+| CH585F | `wch-riscv-gcc-v12.2.0`、`ncs-v3.4.1` | 无 |
+| bciband | `wch-riscv-gcc-v12.2.0` | `/wch-libraries` 只读 |
+
+镜像来自 [container-images](https://github.com/Omni-Intel/container-images/tree/main/docker/cross)。[部署说明](deploy/README.md)列出镜像、链接库和 Runner 标签的安装步骤。

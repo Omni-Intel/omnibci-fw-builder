@@ -13,3 +13,8 @@ secret = true
 source = "/opt/omnibci-ci/trust/development.toml"
 target = "/trust/development.toml"
 readonly = true
+
+[resources.wch-libraries]
+source = "/opt/omnibci-ci/wch-libraries"
+target = "/wch-libraries"
+readonly = true

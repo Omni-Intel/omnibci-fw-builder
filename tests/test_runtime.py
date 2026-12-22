@@ -22,6 +22,18 @@ class RuntimeTests(unittest.TestCase):
         self.job.dist.mkdir()
         self.name = self.job.project.environments[0]
 
+    def test_cross_policy(self):
+        for key, allowed in {
+            "stm32-wifi": ("arm-gnu-v14.2.1", "esp-idf-v6.1.1"),
+            "ch585f": ("wch-riscv-gcc-v12.2.0", "ncs-v3.4.1"),
+            "bciband": ("wch-riscv-gcc-v12.2.0",),
+        }.items():
+            project = PROJECTS[key]
+            self.assertEqual(project.environments, allowed)
+            self.assertEqual(project.resources, ("wch-libraries",) if key == "bciband" else ())
+            for name in allowed:
+                self.assertFalse(environment(project, name)[0]["network"])
+
     def test_authorization(self):
         p = self.job.project
         repo = dict(private=True, full_name=p.repository, id=p.repository_id)

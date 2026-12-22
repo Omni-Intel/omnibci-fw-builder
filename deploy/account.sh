@@ -30,7 +30,7 @@ ensure_private_dir() {
     fi
     [[ -d $dir && ! -L $dir && $(stat -c '%U:%G:%a' "$dir") == "$user:$user:700" ]]
 }
-for project in esp32 esp32-v2 stm32; do
+for project in esp32 esp32-v2 stm32 stm32-wifi ch585f bciband; do
     ensure_private_dir "$root/projects/$project"
     runuser -u "$user" -- mkdir -p -m 0700 "$root/projects/$project"/archive
 done

@@ -1,0 +1,15 @@
+[resources.hal-stm32]
+source = "/opt/omnibci-ci/hal_stm32"
+target = "/extra/hal_stm32"
+readonly = true
+
+[resources.development-keys]
+source = "/opt/omnibci-ci/keys/development"
+target = "/keys"
+readonly = true
+secret = true
+
+[resources.development-trust]
+source = "/opt/omnibci-ci/trust/development.toml"
+target = "/trust/development.toml"
+readonly = true

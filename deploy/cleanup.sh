@@ -1,4 +1,4 @@
 #!/bin/bash
 set -eu
 cd /
-exec "$OMNI_FW_ROOT/app/fw" cleanup
+exec "$FW_BUILDER_ROOT/app/fw-builder" cleanup

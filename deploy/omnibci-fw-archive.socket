@@ -2,7 +2,7 @@
 Description=Accept firmware build results from local runners
 
 [Socket]
-ListenStream=/run/omnibci-fw-archive.sock
+ListenStream=/run/fw-builder.sock
 SocketUser=root
 SocketGroup=github-runner
 SocketMode=0660

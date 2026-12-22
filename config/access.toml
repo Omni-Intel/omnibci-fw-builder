@@ -1,0 +1,17 @@
+[repositories.esp32]
+name = "Omni-Intel/omnibci-fw-esp32"
+id = 1354319073
+environments = ["esp-idf-v6.1.1"]
+resources = []
+
+[repositories.esp32-v2]
+name = "Omni-Intel/omnibci-fw-esp32-v2"
+id = 1479374803
+environments = ["esp-idf-v6.1.1"]
+resources = []
+
+[repositories.stm32]
+name = "Omni-Intel/omnibci-fw-stm32"
+id = 1392090406
+environments = ["ncs-v3.4.1"]
+resources = ["hal-stm32", "development-keys", "development-trust"]

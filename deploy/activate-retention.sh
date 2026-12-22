@@ -9,7 +9,7 @@ for unit in omnibci-fw-retention.{timer,service} omnibci-fw@esp32{,-v2}.service;
         { echo "Stop $unit first" >&2; exit 1; }
 done
 cd /
-runuser -u github-runner -- env OMNI_FW_ROOT="$root" python3 -IB "$base/deploy/retention.py"
+runuser -u github-runner -- env FW_BUILDER_ARCHIVES="$root" python3 -IB "$base/deploy/retention.py"
 install -m 0644 "$base"/deploy/omnibci-fw-retention.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
 systemd-analyze verify omnibci-fw-retention.timer omnibci-fw-retention.service

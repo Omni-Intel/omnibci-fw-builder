@@ -2,14 +2,13 @@
 
 import http.client
 import io
-import json
 import re
 import tarfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .projects import Project
+from .config import Project
 
 MAX_ARCHIVE = 32 << 20
 
@@ -70,21 +69,3 @@ def snapshot(project: Project, commit: str, dest: Path, token: str) -> None:
                     or set(name.split("/")) & {"", ".", "..", ".git"} or total > MAX_ARCHIVE):
                 raise ValueError("Unsupported repository archive entry")
             archive.extract(item.replace(name=name), dest, filter="data")
-
-
-def tag_matches(project: Project, tag: str, commit: str, token: str) -> bool:
-    base = f"/repos/{project.repository}/git"
-    data = request("api.github.com", f"{base}/ref/tags/{tag}", token, missing_ok=True)
-    if data is None:
-        return False
-    ref = json.loads(data)
-    if ref["ref"] != f"refs/tags/{tag}":
-        raise ValueError("Unexpected tag reference")
-    obj = ref["object"]
-    for _ in range(8):
-        if obj["type"] != "tag":
-            return obj["type"] == "commit" and obj["sha"] == commit
-        if not re.fullmatch("[0-9a-f]{40}", obj["sha"]):
-            raise ValueError("Invalid annotated tag ID")
-        obj = json.loads(request("api.github.com", f"{base}/tags/{obj['sha']}", token))["object"]
-    raise ValueError("Too many nested annotated tags")

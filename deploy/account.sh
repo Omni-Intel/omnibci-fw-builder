@@ -32,7 +32,7 @@ ensure_private_dir() {
 }
 for project in esp32 esp32-v2 stm32; do
     ensure_private_dir "$root/projects/$project"
-    runuser -u "$user" -- mkdir -p -m 0700 "$root/projects/$project"/{archive,failed}
+    runuser -u "$user" -- mkdir -p -m 0700 "$root/projects/$project"/archive
 done
 if [[ $# == 0 ]]; then set -- tr-fw-01 tr-fw-02; fi
 for slot in "$@"; do

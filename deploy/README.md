@@ -14,7 +14,7 @@ runs-on:
   labels: esp-idf-6-1-1
 ```
 
-[项目清单](../firmware/targets.toml)记录仓库全名、不可变 ID、板型及工具链版本。启动钩子比对 GitHub 事件及项目清单，拒绝来自其他仓库的 PR。gate 和 build 分别复查项目身份。仓库重建或更名后须重新审查授权和清单。
+[访问策略](../config/access.toml) 记录仓库全名、不可变 ID、工具链与挂载资源。启动钩子和命令行复查任务身份。仓库重建或更名后须重新审查授权和清单。
 
 常驻 Runner 共用一个 Linux 账户。工作流能执行代码，仅允许同一信任范围内的项目使用这个组。保护工作流文件，禁止传入生产签名密钥。实例之间通过 systemd 隔离，任务前后清空项目工作区、临时结果和专用 HOME。工具链与编译缓存会复用。清理不能替代每次任务重建虚拟机。参阅 [GitHub 安全指南](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners)。
 
@@ -22,21 +22,21 @@ runs-on:
 
 在 Linux x86-64 上准备 systemd 257+、用户命名空间、FUSE、Apptainer、Git、Python 3.12+、OpenSSL 3、Bash、GNU coreutils、tar、gzip、rsync 和 runuser。节点需要通过 HTTPS 访问 GitHub API、codeload.github.com、Actions 和产物存储。只读任务令牌仅供 API 读取仓库，签名下载地址不会携带 API 认证头，编译容器不接收令牌。编译容器禁用外网。
 
-- 准备 `esp-idf_v6.1.1.sif` 和独立核对的 SHA-256。升级版本时同步调整项目清单、安装脚本、服务模板和工作流标签。
+- 准备 `esp-idf_v6.1.1.sif` 和独立核对的 SHA-256。升级版本时同步调整环境配置和安装脚本和工作流标签。
 - 准备管理员控制的依赖目录 `$deps`，其中 `lib/` 和 `actions/` 可为空。openSUSE 缺少 ICU 时，使用 `zypper download` 获取匹配的 libicu77 和 libicu77-ledata，用 `rpm -K` 验签后将真实库文件和 icudt77l.dat 提取至 lib/。可将固定版本的官方 Action 包存放到 `actions/actions_checkout/<提交>.tar.gz` 和 `actions/actions_upload-artifact/<提交>.tar.gz`。
 - 从 GitHub 的组织 Runner 页面核对 Linux x64 安装包和 SHA-256。以下命令使用 Bash，变量分别指定可信的绝对路径和校验值。
 
 先准备 NCS。管理员用普通账户执行 [prepare-ncs.sh](prepare-ncs.sh)，通过 sudo 安装已核对 SHA-256 的独立只读 SIF 和固定提交的 HAL Git 副本。参数依次为 `ncs_v3.4.1.sif`、可信 SHA-256、可信的本地 HAL 仓库目录。脚本不覆盖已有副本。HAL 锁定提交须与固件仓库的 `NCS_REVISIONS.json` 一致。仅使用开发密钥。三个仓库共用同一 UID，任一工作流都可能读取宿主机密钥。只读挂载仅防止改写。授权新成员、引入第三方工作流或变更信任范围前需重新评估。
 
-先执行 `account.sh` 建立系统组。第四个参数 `$dev_keys` 指向管理员持有的源目录，包含 `stm32-signing.pem`、`e73-signing.pem` 和 `dongle-signing.pem`。已有 SIF 与 HAL 的节点可以单独运行 `sudo bash "$stage/deploy/development-keys.sh" "$dev_keys"`。脚本按 [固定公钥指纹](../firmware/ncs.py) 校验后一次安装，不覆盖已有副本。用 `--check` 代替路径可复查。指纹为 DER SubjectPublicKeyInfo 的 SHA-256，替换密钥前需评估已部署 MCUboot 的信任关系及历史包验签。
+先执行 `account.sh` 建立系统组。第四个参数 `$dev_keys` 指向管理员持有的源目录，包含 `stm32-signing.pem`、`e73-signing.pem` 和 `dongle-signing.pem`。已有 SIF 与 HAL 的节点可以单独运行 `sudo bash "$stage/deploy/development-keys.sh" "$dev_keys"`。脚本按 [固定公钥指纹](../config/development.toml) 校验后一次安装，不覆盖已有副本。用 `--check` 代替路径可复查。指纹为 DER SubjectPublicKeyInfo 的 SHA-256，替换密钥前需评估已部署 MCUboot 的信任关系及历史包验签。
 
-从审查过的 Git 提交导出。安装会拒绝覆盖正在工作的池。原仓库级实例可以继续运行，迁移期间使用相同的 ESP-IDF 镜像。
+从审查过的 Git 提交导出。安装会拒绝覆盖正在工作的池。升级时先执行下方的归档迁移。
 
 ```bash
 set -euo pipefail
 python3 -B -m unittest discover -s tests
 stage=$(mktemp -d)
-git archive HEAD fw firmware deploy | tar -xC "$stage"
+git archive HEAD fw-builder fw_builder config deploy | tar -xC "$stage"
 git rev-parse HEAD > "$stage/REVISION"
 sudo bash "$stage/deploy/account.sh"
 bash "$stage/deploy/prepare-ncs.sh" "$ncs_image" "$ncs_sha256" "$hal_repo" "$dev_keys"
@@ -71,38 +71,35 @@ done
 | `/opt/omnibci-ci/keys/development` | root:github-runner，目录 0750、文件 0440，仅 NCS 容器挂载为 `/keys:ro` |
 | `/opt/omnibci-ci/hal_stm32` | 固定提交的只读 HAL，保留独立 Git 元数据 |
 | `/var/lib/github-runner/runners/<实例>` | Runner 凭据、检出目录、临时 HOME 和 jobs |
-| `/var/lib/github-runner/cache/<实例>/<项目>/<板型>` | 并发任务独立使用的编译缓存 |
+| `/var/lib/github-runner/cache/<实例>/<项目>/<环境>` | 并发任务独立使用的编译缓存 |
 | `/var/lib/github-runner/projects/<项目>/{archive,failed}` | 归档服务和定时清理服务使用的持久数据 |
 
-Runner 只能挂载自身实例与缓存。构建成功后，通过本机 Unix 套接字传送已校验文件。独立的[归档进程](../firmware/publish.py)限制文件大小和路径，复查清单、固件及校验值后在同一文件系统内原子发布，拒绝覆盖已有运行。收到成功确认后，工作流从实例内的临时副本上传 GitHub。ESP32 失败日志单独保存。NCS 成功时只保存固定验签摘要和三份文件（开发包、清单、校验值），失败时不保留原始日志。归档和留存服务无法读取私钥，使用固定指纹、公钥和 OpenSSL 复核四份升级签名。归档服务异常时查看 `journalctl -u 'omnibci-fw-archive@*'`。
+服务只读挂载受管的 `runner.path`，覆盖注册时缓存的 `.path`。Runner 的 PATH 包含 `/var/lib/github-runner/app`。每个 Job 的来源、构建树、产物和验证记录位于实例专用 jobs 目录。缓存按实例、仓库和环境分开。部署时 `doctor` 核对镜像摘要、挂载资源和运行时。镜像与配置由管理员只读维护，替换镜像时须更新固定摘要并重新检查。
 
-## 切换与回退
+## 归档迁移与切换
 
-全新安装直接启用清理服务。迁移时先在开发分支验证池的并行构建、单实例接管、下载包及隔离。两个 ESP32 仓库默认分支都已切换、原实例空闲后再执行以下命令。
+初装可跳过导入。升级时先检查新环境和候选仓库源码，等待所有实例空闲。停止旧清理定时器、两个池实例与旧归档 socket，等所有归档与清理进程退出。保留旧程序、依赖、单元、归档和对应工作流版本。
 
 ```bash
-sudo systemctl stop omnibci-fw-retention.timer omnibci-fw@esp32{,-v2}.service
-sudo bash "$stage/deploy/migrate.sh" --copy
-sudo bash "$stage/deploy/migrate.sh" --verify
+root=/var/lib/github-runner
+sudo install -d -o github-runner -g github-runner -m 0700 "$root/projects-next"
+sudo -u github-runner python3 -IB "$stage/deploy/import-archives.py" "$root/projects" "$root/projects-next"
+sudo -u github-runner env FW_BUILDER_ARCHIVES="$root/projects-next" python3 -IB "$stage/deploy/retention.py"
 ```
 
-脚本复制原仓库级系统服务的 archive 和 failed，跳过目标已存在的文件，逐文件核对 SHA-256。不复制凭据、工作目录或旧缓存。验收前保留旧目录和旧服务单元。若切换失败，暂停新任务、恢复旧工作流和旧单元并启动原实例。已注销的实例需要重新注册。验收通过后在各仓库注销旧实例，移除旧实例专用目录及单元。保留新池、历史数据以及共享的只读镜像。
+脚本仅导入成功的开发包，验证旧校验文件和项目身份，复制并复查每份文件，新增 `build-info.json`。可在停机前预拷贝，停机后再次运行，已有条目必须逐字节一致。源目录和旧日志保留在备份中。确认计数与预览后，将原 projects 目录改名留存，将候选目录改名为 projects，按安装流程部署并恢复归档 socket、实例与定时器。迁移脚本位于源码包，执行时需确保服务账户可读取脚本及配置。
+
+验证失败时停池，保存新数据，恢复原目录名和单元、程序、配套工作流并重载 systemd。不要用旧归档服务接收新协议。更新 Builder 后须同步所有活动分支的工作流。
 
 ## 验收与清理
 
 ```bash
-systemctl status omnibci-fw-pool@tr-fw-{01,02}.service
-sudo journalctl -u 'omnibci-fw-pool@*' -n 30
-root=/var/lib/github-runner/projects
 app=/opt/omnibci-fw-builder/pool/app
-sudo -u github-runner env OMNI_FW_ROOT="$root" "$app/fw" history esp32
-sudo -u github-runner env OMNI_FW_ROOT="$root" "$app/fw" history esp32-v2
-sudo -u github-runner env OMNI_FW_ROOT="$root" "$app/fw" history stm32
-sudo -u github-runner env OMNI_FW_ROOT="$root" python3 -IB "$app/deploy/retention.py"
+sudo -u github-runner "$app/fw-builder" doctor
+sudo -u github-runner "$app/fw-builder" history
+sudo -u github-runner env FW_BUILDER_ARCHIVES=/var/lib/github-runner/projects python3 -IB "$app/deploy/retention.py"
 sudo bash "$stage/deploy/activate-retention.sh"
-systemctl list-timers omnibci-fw-retention.timer
+systemctl is-active omnibci-fw-archive.socket omnibci-fw-pool@tr-fw-{01,02}.service omnibci-fw-retention.timer
 ```
 
-先检查清理预览，再执行启用脚本。定时器按本地时间每天 03:15 运行，错过时补跑。手动启动清理服务会实际执行。普通分支和 PR 保留 30 天，主分支 180 天，标签永久保存，每个板型保护最近 10 次校验成功的 CI 构建。失败日志、本地构建、异常归档和缓存不参与清理。GitHub 的开发包保留 7 天。
-
-升级前先确认所有实例空闲，停止定时器、池实例和归档 socket，等待正在执行的归档与清理完成，保留上一版源码包、依赖、镜像和单元。重新安装后依次恢复 socket、实例和清理定时器，无需重新注册。核对 `app/REVISION` 和实际运行。合并 Builder PR 不会自动更新节点。
+先检查预览，再启用定时器。每日 03:15 检查。标签永久保留，main 和 master 保留 180 天，其他分支和 PR 保留 30 天，各仓库每个归档名称至少保留最近 10 次验证成功的记录。异常目录跳过并报告。

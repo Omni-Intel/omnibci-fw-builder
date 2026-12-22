@@ -16,7 +16,7 @@ check_keys() {
     for part in stm32 e73 dongle; do
         key=$dir/$part-signing.pem
         [[ -f $key && ! -L $key && $(stat -c '%U:%G:%a' "$key") == root:$group:440 ]]
-        expected=$(python3 -IB -c 'import runpy,sys; print(runpy.run_path("firmware/ncs.py")["FINGERPRINTS"][sys.argv[1]])' "$part")
+        expected=$(python3 -IB -c 'import tomllib,sys; print(tomllib.load(open("config/development.toml","rb"))[sys.argv[1]])' "$part")
         actual=$(openssl pkey -passin pass: -in "$key" -pubout -outform DER | sha256sum)
         [[ ${actual%% *} == "$expected" ]] || { echo "Wrong development key for $part" >&2; exit 1; }
     done

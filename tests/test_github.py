@@ -1,15 +1,12 @@
 import io
-import json
-import os
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from firmware.ci import gate
-from firmware.github import request, snapshot
-from firmware.projects import PROJECTS
+from fw_builder.snapshot import request, snapshot
+from fw_builder.config import PROJECTS
 
 
 class GitHubTests(unittest.TestCase):
@@ -31,29 +28,8 @@ class GitHubTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "src"
             for bad in (self.archive(sha="d" * 40), self.archive("root/../VERSION")):
-                with patch("firmware.github.request", return_value=bad), self.assertRaises(ValueError):
+                with patch("fw_builder.snapshot.request", return_value=bad), self.assertRaises(ValueError):
                     snapshot(self.project, self.sha, dest, "fixture")
-
-    def test_api_gate(self):
-        tag = {"type": "tag", "sha": "e" * 40}
-        commit = {"type": "commit", "sha": self.sha}
-        elsewhere = {"type": "commit", "sha": "f" * 40}
-
-        def ref(obj):
-            return json.dumps({"ref": "refs/tags/v1.2.3", "object": obj})
-
-        for messages, expected in [
-            ([None], True),
-            ([ref(commit)], False),
-            ([ref(elsewhere)], True),
-            ([ref(tag), ref(commit)], False),
-            ([ref(tag), ref(elsewhere)], True),
-        ]:
-            with patch.dict(os.environ, OMNI_GITHUB_TOKEN="fixture"), patch(
-                "firmware.github.request", side_effect=[self.archive(), *messages]
-            ) as get:
-                self.assertEqual(gate(self.project, None, "push", "branch", self.sha), expected)
-                self.assertTrue(get.call_args_list[1].args[1].endswith("/git/ref/tags/v1.2.3"))
 
     def test_download_redirect_does_not_forward_token(self):
         with patch("http.client.HTTPSConnection") as http:

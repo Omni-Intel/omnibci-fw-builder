@@ -2,7 +2,10 @@
 """Unified administrator CLI for installing, scaling, upgrading, and checking fw-builder."""
 
 import argparse
+import contextlib
+import ctypes
 import dataclasses
+import functools
 import fcntl
 import getpass
 import grp
@@ -34,6 +37,8 @@ UNIT_NAMES = (
     "omnibci-fw-retention.service",
     "omnibci-fw-retention.timer",
 )
+SOCKET_UNIT = "omnibci-fw-archive.socket"
+TIMER_UNIT = "omnibci-fw-retention.timer"
 KEY_PARTS = ("stm32", "e73", "dongle")
 ACTION_DIRS = ("actions_checkout", "actions_upload-artifact")
 PREFIX_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,20}")
@@ -306,6 +311,45 @@ def stage_app_dir(bundle: Path, dest: Path) -> None:
         os.chmod(target, 0o644)
 
 
+def swap_directory(staged: Path, target: Path) -> None:
+    """Publish a complete directory, keeping the old tree at staged until cleanup."""
+    ensure_no_symlink(target)
+    if not target.exists():
+        os.rename(staged, target)
+        return
+    if not target.is_dir():
+        raise ValueError(f"Expected a directory: {target}")
+    # Linux renameat2(AT_FDCWD, ..., AT_FDCWD, ..., RENAME_EXCHANGE).
+    exchange = ctypes.CDLL(None, use_errno=True).renameat2
+    exchange.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    if exchange(-100, os.fsencode(staged), -100, os.fsencode(target), 2):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(target))
+
+
+def install_keys(paths: Paths, source: Path, pins: dict, gid: int) -> None:
+    ensure_no_symlink(paths.keys)
+    ensure_no_symlink(paths.dev_keys)
+    paths.keys.mkdir(mode=0o700, exist_ok=True)
+    os.chown(paths.keys, -1, gid)
+    paths.keys.chmod(0o750)
+    with tempfile.TemporaryDirectory(dir=paths.keys, prefix=".stage-") as tmp:
+        staged = Path(tmp) / "development"
+        staged.mkdir(mode=0o700)
+        for part in KEY_PARTS:
+            key = staged / f"{part}-signing.pem"
+            with (source / key.name).open("rb") as src, os.fdopen(
+                os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+            ) as dest:
+                shutil.copyfileobj(src, dest)
+            verify_key_fingerprint(key, pins[part])
+            os.chown(key, -1, gid)
+            key.chmod(0o440)
+        os.chown(staged, -1, gid)
+        staged.chmod(0o750)
+        swap_directory(staged, paths.dev_keys)
+
+
 def stage_lib_dir(deps_dir: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     lib_src = deps_dir / "lib"
@@ -346,12 +390,35 @@ def stage_actions_dir(deps_dir: Path, dest: Path, allowed: list[str]) -> None:
             expected = entry.name.removesuffix(".tar.gz")
             if not COMMIT_RE.fullmatch(expected):
                 raise ValueError(f"Invalid action archive name: {entry}")
-            if _tar_commit_id(entry) != expected:
-                raise ValueError(f"Action archive commit mismatch: {entry}")
             target = dest / name / entry.name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(entry, target)
             os.chmod(target, 0o644)
+
+
+def validate_deps(root: Path, allowed: list[str]) -> None:
+    lib = root / "lib"
+    ensure_no_symlink(lib)
+    for name in ("libicuuc", "libicui18n"):
+        candidates = list(lib.glob(f"{name}.so.*.*"))
+        if not any(p.is_file() and not p.is_symlink() and p.stat().st_size
+                   and p.with_suffix("").is_symlink() and p.with_suffix("").readlink() == Path(p.name)
+                   for p in candidates):
+            raise ValueError(f"Missing ICU library: {name}")
+    if not any(p.is_file() and not p.is_symlink() and p.stat().st_size
+               for pattern in ("icudt*l.dat", "libicudata.so.*.*") for p in lib.glob(pattern)):
+        raise ValueError("Missing ICU data")
+    for name in allowed:
+        folder = root / "actions" / name
+        ensure_no_symlink(folder)
+        archives = list(folder.glob("*.tar.gz"))
+        if not archives and name == "actions_upload-artifact":
+            raise ValueError(f"Missing Action archives: {name}")
+        for path in archives:
+            ensure_no_symlink(path)
+            commit = path.name.removesuffix(".tar.gz")
+            if not COMMIT_RE.fullmatch(commit) or _tar_commit_id(path) != commit:
+                raise ValueError(f"Invalid Action archive: {path}")
 
 
 def copy_image_file(src: Path, dst: Path) -> str:
@@ -489,6 +556,17 @@ def release_lock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def deployment_locked(func):
+    @functools.wraps(func)
+    def locked(paths, *args, **kwargs):
+        fd = _lock_ctx(paths.lock_file)
+        try:
+            return func(paths, *args, **kwargs)
+        finally:
+            release_lock(fd)
+    return locked
 
 
 def node_access(paths: Paths, bundled: dict) -> dict:
@@ -714,6 +792,17 @@ class SystemOps:
         res.check_returncode()
         return [line.split()[0] for line in res.stdout.splitlines() if line.strip()]
 
+    def enabled_units(self, pattern: str) -> list[str]:
+        if self.skip_systemd:
+            return []
+        # list-unit-files reports the template, not individual enabled instances.
+        wants = self.paths.systemd_dir / "multi-user.target.wants"
+        return [p.name for p in wants.glob(pattern) if p.is_symlink()]
+
+    def enable_unit(self, unit: str) -> None:
+        if not self.skip_systemd:
+            subprocess.run(["systemctl", "enable", unit], check=True)
+
     def daemon_reload(self) -> None:
         if not self.skip_systemd:
             subprocess.run(["systemctl", "daemon-reload"], check=True)
@@ -727,6 +816,15 @@ class SystemOps:
             return
         cmd = ["systemctl", "enable", "--now", unit] if enable else ["systemctl", "start", unit]
         subprocess.run(cmd, check=True)
+        deadline = time.monotonic() + 30
+        while True:
+            state = self.unit_state(unit)
+            if state == "active":
+                if not unit.startswith("omnibci-fw-pool@") or len(self._listeners(self.cgroup_procs(unit))) == 1:
+                    return
+            if state not in ("active", "activating") or time.monotonic() >= deadline:
+                raise RuntimeError(f"Unit failed to start: {unit} ({state})")
+            time.sleep(0.25)
 
     def disable_unit(self, unit: str) -> None:
         if not self.skip_systemd:
@@ -894,7 +992,7 @@ class SystemOps:
         inst = self.paths.instances / slot
         if _is_registered(self.paths, slot):
             return
-        if (inst / ".runner").exists() or (inst / ".credentials").exists():
+        if any((inst / f).exists() for f in (".runner", ".credentials", ".credentials_rsaparams")):
             raise ValueError(f"Incomplete registration for {slot}; inspect its identity before retrying")
         self.ensure_slot_dirs(slot)
         if self.skip_account:
@@ -912,6 +1010,7 @@ class SystemOps:
             'cd "$1"\n'
             'if [[ ! -e bin ]]; then\n'
             '  tar xzf "$2"\n'
+            '  chmod 700 .\n'
             '  install -m 700 bin/runsvc.sh runsvc.sh\n'
             'fi\n'
             'test -x runsvc.sh\n'
@@ -963,6 +1062,18 @@ class SystemOps:
     def run_doctor(self) -> None:
         if self.skip_doctor:
             return
+        # Load native libraries only under the unprivileged service account.
+        rules = load_toml(self.paths.app / "config/dependencies.toml")
+        validate_deps(self.paths.deploy_root, rules["actions"]["allowed"])
+        libraries = sorted(p for p in self.paths.lib.glob("libicu*.so.*") if p.is_symlink())
+        if not libraries:
+            raise ValueError("Missing ICU soname links")
+        subprocess.run(
+            ["runuser", "-u", SERVICE_USER, "--", "env", "-i", "PATH=/usr/bin:/bin",
+             f"LD_LIBRARY_PATH={self.paths.lib}", f"ICU_DATA={self.paths.lib}",
+             "python3", "-IBc", "import ctypes,sys; [ctypes.CDLL(p) for p in sys.argv[1:]]", *libraries],
+            cwd="/", check=True,
+        )
         subprocess.run(
             ["runuser", "-u", SERVICE_USER, "--", str(self.paths.app / "fw-builder"), "doctor"],
             cwd="/",
@@ -970,20 +1081,21 @@ class SystemOps:
         )
 
     def local_runner_version(self, slot: str) -> str:
-        inst = self.paths.instances / slot
-        if not (inst / "config.sh").is_file():
+        path = self.paths.instances / slot / "bin/Runner.Listener.deps.json"
+        if not path.exists():
             return "not-installed"
-        run_dir = self.paths.runtime_root / slot
-        cmd = [
-            "runuser", "-u", SERVICE_USER, "--", "env", "-i",
-            "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
-            f"HOME={run_dir / 'home'}",
-            f"LD_LIBRARY_PATH={self.paths.lib}",
-            f"ICU_DATA={self.paths.lib}",
-            str(inst / "config.sh"), "--version",
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        return res.stdout.strip().splitlines()[-1] if res.returncode == 0 and res.stdout.strip() else "unknown"
+        try:
+            if path.resolve() != path or not path.is_file():
+                return "unknown"
+            with path.open("rb") as stream:
+                libraries = json.loads(stream.read(8 << 20))["libraries"]
+            for key in libraries:
+                name, _, version = key.partition("/")
+                if name == "Runner.Listener" and VERSION_RE.fullmatch(version):
+                    return version
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return "unknown"
 
 
 def _read_tokens(needed: list[str], *, from_stdin: bool = False) -> dict[str, str]:
@@ -1018,9 +1130,30 @@ def _configured_slots(paths: Paths, prefix: str) -> list[str]:
     return sorted(p.name for p in paths.instances.iterdir() if p.is_dir() and pat.fullmatch(p.name))
 
 
+def managed_slots(paths: Paths, ops: SystemOps, prefix: str) -> set[str]:
+    pattern = f"omnibci-fw-pool@{prefix}-*.service"
+    units = ops.list_active_units(pattern) + ops.enabled_units(pattern)
+    slots = set(_configured_slots(paths, prefix))
+    for unit in units:
+        slot = unit.removeprefix("omnibci-fw-pool@").removesuffix(".service")
+        if re.fullmatch(rf"{re.escape(prefix)}-(?:0[1-9]|[1-9][0-9])", slot):
+            slots.add(slot)
+    return slots
+
+
 def _is_registered(paths: Paths, slot: str) -> bool:
     inst = paths.instances / slot
-    return (inst / ".runner").is_file() and (inst / ".credentials").is_file()
+    return all((inst / name).is_file() and not (inst / name).is_symlink()
+               for name in (".runner", ".credentials", ".credentials_rsaparams", ".path", "runsvc.sh"))
+
+
+def _wrapper_content(paths: Paths) -> str:
+    return (
+        "#!/bin/bash\n"
+        "set -euo pipefail\n"
+        '[[ $EUID == 0 ]] || { echo "Run as root" >&2; exit 1; }\n'
+        f'exec /usr/bin/python3 -IB "{paths.app / "deploy/admin.py"}" "$@"\n'
+    )
 
 
 def _install_admin_wrapper(paths: Paths) -> None:
@@ -1028,12 +1161,7 @@ def _install_admin_wrapper(paths: Paths) -> None:
     target = paths.admin_bin
     if target.is_symlink():
         raise ValueError(f"Refusing symlink admin wrapper: {target}")
-    content = (
-        "#!/bin/bash\n"
-        "set -euo pipefail\n"
-        '[[ $EUID == 0 ]] || { echo "Run as root" >&2; exit 1; }\n'
-        f'exec /usr/bin/python3 -IB "{paths.app / "deploy/admin.py"}" "$@"\n'
-    )
+    content = _wrapper_content(paths)
     fd, tmp_name = tempfile.mkstemp(prefix=".admin-", dir=paths.bin_dir)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
@@ -1170,9 +1298,11 @@ class ServicePause:
 
 
 def _snapshot_previous(paths: Paths, stage_prev: Path) -> None:
-    stage_prev.mkdir(parents=True)
-    if paths.app.exists():
-        shutil.copytree(paths.app, stage_prev / "app", symlinks=True)
+    stage_prev.mkdir(mode=0o700, parents=True)
+    for name in ("app", "lib", "actions"):
+        path = paths.deploy_root / name
+        if path.is_dir():
+            shutil.copytree(path, stage_prev / name, symlinks=True)
     sys_dir = stage_prev / "systemd"
     sys_dir.mkdir()
     for name in UNIT_NAMES:
@@ -1186,28 +1316,19 @@ def _snapshot_previous(paths: Paths, stage_prev: Path) -> None:
 
 
 def _restore_previous(paths: Paths, sysops: SystemOps, saved_dir: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=paths.deploy_root, prefix=".restore-") as tmp:
+        for name in ("lib", "actions", "app"):
+            if (saved_dir / name).is_dir():
+                staged = Path(tmp) / name
+                shutil.copytree(saved_dir / name, staged, symlinks=True)
+                swap_directory(staged, paths.deploy_root / name)
     if (saved_dir / "app").is_dir():
-        swap_tmp = paths.deploy_root / f".rollback-app-{os.getpid()}"
-        if swap_tmp.exists():
-            shutil.rmtree(swap_tmp)
-        shutil.copytree(saved_dir / "app", swap_tmp, symlinks=True)
-        if paths.app.exists():
-            old_tmp = paths.deploy_root / f".failed-app-{os.getpid()}"
-            if old_tmp.exists():
-                shutil.rmtree(old_tmp)
-            os.rename(paths.app, old_tmp)
-            os.rename(swap_tmp, paths.app)
-            shutil.rmtree(old_tmp, ignore_errors=True)
-        else:
-            os.rename(swap_tmp, paths.app)
+        _install_admin_wrapper(paths)
     if (saved_dir / "systemd").is_dir():
         for src in (saved_dir / "systemd").iterdir():
             if src.is_file():
                 shutil.copyfile(src, paths.systemd_dir / src.name)
                 os.chmod(paths.systemd_dir / src.name, 0o644)
-    if not paths.pool_toml.is_file() and (saved_dir / "pool.toml").is_file():
-        shutil.copyfile(saved_dir / "pool.toml", paths.pool_toml)
-        os.chmod(paths.pool_toml, 0o644)
     saved_images = saved_dir / "images"
     if saved_images.is_dir() and (saved_dir / "app").is_dir():
         # Copies have different inode and timestamps. Recompute identity only
@@ -1241,19 +1362,9 @@ def reconcile_slots(
     sysops.check_resources_for_slots(target_slots)
 
     existing_pool = read_pool_toml(paths.pool_toml)
-    configured = _configured_slots(paths, prefix)
+    configured = managed_slots(paths, sysops, prefix)
     target_list = [slot_name(prefix, i) for i in range(1, target_slots + 1)]
-    excess_candidates = sorted(
-        {
-            *configured,
-            *[
-                u.removeprefix("omnibci-fw-pool@").removesuffix(".service")
-                for u in sysops.list_active_units(f"omnibci-fw-pool@{prefix}-*.service")
-            ],
-        },
-        reverse=True,
-    )
-    excess = [s for s in excess_candidates if s not in target_list]
+    excess = sorted(configured.difference(target_list), reverse=True)
 
     pre_states: dict[str, tuple[bool, str]] = {}
     for s in sorted({*configured, *target_list, *excess}):
@@ -1279,8 +1390,8 @@ def reconcile_slots(
             unit = f"omnibci-fw-pool@{s}.service"
             was_enabled, was_active = pre_states[s]
             if was_enabled or was_active not in ("inactive", "failed"):
-                sysops.drain_and_stop_slot(s, disable=True, timeout=wait_timeout)
                 stopped_old.append(s)
+                sysops.drain_and_stop_slot(s, disable=True, timeout=wait_timeout)
 
         # Ensure and start target instances 01..target_slots.
         for s in target_list:
@@ -1289,33 +1400,42 @@ def reconcile_slots(
                 assert pkg_path is not None
                 sysops.unpack_runner(s, pkg_path)
                 sysops.register_runner(s, deps, tokens[s])
+                if not _is_registered(paths, s):
+                    raise RuntimeError(f"Incomplete registration for {s}")
             unit = f"omnibci-fw-pool@{s}.service"
             if not sysops.unit_enabled(unit) or sysops.unit_state(unit) not in ("active", "activating"):
-                sysops.start_unit(unit, enable=True)
                 started_new.append(s)
+                sysops.start_unit(unit, enable=True)
 
         write_pool_toml(paths.pool_toml, prefix, target_slots)
     except BaseException:
         # Restore prior service state without destroying registered identities.
-        for s in reversed(started_new):
-            was_enabled, was_active = pre_states.get(s, (False, "inactive"))
-            if not was_enabled and was_active in ("inactive", "failed"):
-                try:
-                    sysops.drain_and_stop_slot(s, disable=True, timeout=wait_timeout)
-                except RuntimeError as exc:
-                    print(f"Rollback incomplete for {s}: {exc}", file=sys.stderr)
-        for s in reversed(stopped_old):
-            was_enabled, was_active = pre_states[s]
-            if was_active in ("active", "activating") or was_enabled:
-                try:
-                    sysops.start_unit(f"omnibci-fw-pool@{s}.service", enable=was_enabled)
-                except subprocess.SubprocessError as exc:
-                    print(f"Rollback incomplete for {s}: {exc}", file=sys.stderr)
+        for s in reversed(started_new + stopped_old):
+            unit = f"omnibci-fw-pool@{s}.service"
+            enabled, state = pre_states[s]
+            if state in ("inactive", "failed") and sysops.unit_state(unit) not in ("inactive", "failed"):
+                sysops.drain_and_stop_slot(s, disable=not enabled, timeout=wait_timeout)
+            if sysops.unit_enabled(unit) != enabled:
+                (sysops.enable_unit if enabled else sysops.disable_unit)(unit)
+            if state in ("active", "activating") and sysops.unit_state(unit) in ("inactive", "failed"):
+                sysops.start_unit(unit)
         if existing_pool is not None:
             write_pool_toml(paths.pool_toml, existing_pool["prefix"], existing_pool["slots"])
         raise
 
 
+def ensure_aux_services(ops: SystemOps) -> bool:
+    if ops.skip_systemd:
+        return False
+    changed = False
+    for unit in (SOCKET_UNIT, TIMER_UNIT):
+        if not ops.unit_enabled(unit) or ops.unit_state(unit) != "active":
+            ops.start_unit(unit, enable=True)
+            changed = True
+    return changed
+
+
+@deployment_locked
 def apply_bundle(
     paths: Paths,
     sysops: SystemOps,
@@ -1359,220 +1479,189 @@ def apply_bundle(
         for part in KEY_PARTS:
             verify_key_fingerprint(keys_dir / f"{part}-signing.pem", dev_pins[part])
 
-    paths.deploy_root.mkdir(parents=True, exist_ok=True)
-    ensure_no_symlink(paths.deploy_root)
-    lock_fd = _lock_ctx(paths.lock_file)
-    try:
-        stage_root = Path(tempfile.mkdtemp(prefix=".stage-", dir=paths.deploy_root))
+    with tempfile.TemporaryDirectory(prefix=".stage-", dir=paths.deploy_root) as tmp:
+        stage = Path(tmp)
+        stage_app_dir(bundle, stage / "app")
+        allowed = deps["actions"]["allowed"]
+        if deps_dir is not None:
+            stage_lib_dir(deps_dir, stage / "lib")
+            stage_actions_dir(deps_dir, stage / "actions", allowed)
+        validate_deps(stage if deps_dir is not None else paths.deploy_root, allowed)
+        deps_changed = deps_dir is not None and any(
+            tree_digest(stage / name) != tree_digest(paths.deploy_root / name) for name in ("lib", "actions")
+        )
+        images_changed = not _images_unchanged(paths, envs, images_dir)
+        keys_missing = not all((paths.dev_keys / f"{p}-signing.pem").is_file() for p in KEY_PARTS)
+        replace_files = (
+            existing_pool is None or keys_missing or deps_changed or images_changed
+            or tree_digest(stage / "app") != tree_digest(paths.app)
+            or not _units_match(bundle, paths.systemd_dir)
+        )
+        target = {slot_name(eff_prefix, i) for i in range(1, eff_slots + 1)}
+        need_reg = sorted(s for s in target if not _is_registered(paths, s))
+        tokens = {}
+        if need_reg:
+            runner_package = ensure_runner_package(paths, deps, runner_package)
+            tokens = token_provider(need_reg) if token_provider else _read_tokens(need_reg, from_stdin=token_stdin)
+
+        def activate():
+            reconcile_slots(
+                paths, sysops, deps, eff_prefix, eff_slots, runner_package=runner_package,
+                wait_timeout=wait_timeout, token_stdin=token_stdin,
+                token_provider=(lambda needed: tokens) if need_reg else None,
+            )
+
+        result = {"status": "applied", "prefix": eff_prefix, "slots": eff_slots}
+        if not replace_files:
+            sysops.ensure_account(access, envs)
+            sysops.run_doctor()
+            repaired = False
+            wrapper = paths.admin_bin
+            if (wrapper.is_symlink() or not wrapper.is_file() or stat.S_IMODE(wrapper.stat().st_mode) != 0o755
+                    or wrapper.read_bytes() != _wrapper_content(paths).encode()):
+                _install_admin_wrapper(paths)
+                repaired = True
+            repaired = ensure_aux_services(sysops) or repaired
+            known = managed_slots(paths, sysops, eff_prefix)
+            if not need_reg and existing_pool["slots"] == eff_slots and all(
+                sysops.unit_enabled(f"omnibci-fw-pool@{s}.service") == (s in target)
+                and sysops.unit_state(f"omnibci-fw-pool@{s}.service") in (
+                    ("active", "activating") if s in target else ("inactive", "failed")
+                ) for s in known | target
+            ):
+                if not repaired:
+                    result["status"] = "unchanged"
+            else:
+                activate()
+            return result
+
+        with deployment_transaction(paths, sysops, eff_prefix, wait_timeout) as previous:
+            sysops.ensure_account(access, envs)
+            if keys_missing and keys_dir is not None:
+                gid = os.getgid() if sysops.skip_account else pwd.getpwnam(SERVICE_USER).pw_gid
+                install_keys(paths, keys_dir, dev_pins, gid)
+            if deps_changed:
+                for name in ("lib", "actions"):
+                    swap_directory(stage / name, paths.deploy_root / name)
+            if images_changed:
+                install_images(paths, envs, images_dir, previous / "images")
+            swap_directory(stage / "app", paths.app)
+            _install_admin_wrapper(paths)
+            paths.systemd_dir.mkdir(parents=True, exist_ok=True)
+            for name in UNIT_NAMES:
+                dst = paths.systemd_dir / name
+                shutil.copyfile(paths.app / "deploy/systemd" / name, dst)
+                dst.chmod(0o644)
+            sysops.daemon_reload()
+            sysops.verify_units([paths.systemd_dir / name for name in UNIT_NAMES])
+            if existing_pool is None:
+                write_pool_toml(paths.pool_toml, eff_prefix, eff_slots)
+            sysops.run_doctor()
+            # Start workers only after the auxiliary services are ready.
+            ensure_aux_services(sysops)
+            activate()
+        return result
+
+
+def install_images(paths: Paths, envs: dict, images_dir: Path | None, saved_images: Path) -> None:
+    saved_images.mkdir()
+    paths.images.mkdir(parents=True, exist_ok=True)
+    os.chmod(paths.images, 0o755)
+    if os.name == "posix" and os.geteuid() == 0:
+        os.chown(paths.images, 0, 0)
+    entries: dict[str, dict] = {}
+    old_meta = {}
+    if paths.metadata.is_file():
         try:
-            staged_app = stage_root / "app"
-            stage_app_dir(bundle, staged_app)
-            app_changed = tree_digest(staged_app) != tree_digest(paths.app)
-            units_changed = not _units_match(bundle, paths.systemd_dir)
-            images_changed = not _images_unchanged(paths, envs, images_dir)
-            keys_missing = not all((paths.dev_keys / f"{p}-signing.pem").is_file() for p in KEY_PARTS)
-            deps_missing = not paths.lib.is_dir() or not paths.actions.is_dir()
-            slots_changed = existing_pool is None or eff_slots != existing_pool["slots"]
-            if not slots_changed:
-                for i in range(1, eff_slots + 1):
-                    name = slot_name(eff_prefix, i)
-                    unit = f"omnibci-fw-pool@{name}.service"
-                    if (not _is_registered(paths, name) or not sysops.unit_enabled(unit)
-                            or sysops.unit_state(unit) not in ("active", "activating")):
-                        slots_changed = True
-                        break
-
-            if not any((app_changed, units_changed, images_changed, keys_missing, deps_missing, slots_changed)):
-                sysops.ensure_account(access, envs)
-                sysops.run_doctor()
-                return {"status": "unchanged", "prefix": eff_prefix, "slots": eff_slots}
-
-            need_reg = [slot_name(eff_prefix, i) for i in range(1, eff_slots + 1) if not _is_registered(paths, slot_name(eff_prefix, i))]
-            pkg_path: Path | None = None
-            tokens: dict[str, str] = {}
-            if need_reg:
-                pkg_path = ensure_runner_package(paths, deps, runner_package)
-                tokens = token_provider(need_reg) if token_provider else _read_tokens(need_reg, from_stdin=token_stdin)
-
-            if deps_dir is not None and (deps_missing or app_changed):
-                stage_lib_dir(deps_dir, stage_root / "lib")
-                stage_actions_dir(deps_dir, stage_root / "actions", deps["actions"]["allowed"])
-
-            # Pause live services during app/unit/image/dep swaps.
-            need_full_stop = any((app_changed, units_changed, images_changed, keys_missing, deps_missing))
-            pause = ServicePause(sysops)
-            saved_prev = stage_root / "previous"
-            saved_images = saved_prev / "images"
-            mutated = False
-            try:
-                if need_full_stop:
-                    pause.stop(wait_timeout)
-                sysops.ensure_account(access, envs)
-                if need_full_stop:
-                    _snapshot_previous(paths, saved_prev)
-                    mutated = True
-
-                    # Keys: install only when missing (never overwrite existing keys on routine upgrade).
-                    if keys_missing and keys_dir is not None:
-                        pw = None if sysops.skip_account else pwd.getpwnam(SERVICE_USER)
-                        paths.keys.mkdir(parents=True, exist_ok=True)
-                        ensure_no_symlink(paths.keys)
-                        stage_keys = paths.keys / f".stage-{os.getpid()}"
-                        stage_keys.mkdir()
-                        try:
-                            for part in KEY_PARTS:
-                                src = keys_dir / f"{part}-signing.pem"
-                                dst = stage_keys / f"{part}-signing.pem"
-                                shutil.copyfile(src, dst)
-                                os.chmod(dst, 0o440)
-                                if pw is not None:
-                                    os.chown(dst, 0, pw.pw_gid)
-                                verify_key_fingerprint(dst, dev_pins[part])
-                            os.chmod(stage_keys, 0o750)
-                            if pw is not None:
-                                os.chown(stage_keys, 0, pw.pw_gid)
-                                os.chown(paths.keys, 0, pw.pw_gid)
-                            os.chmod(paths.keys, 0o750)
-                            if paths.dev_keys.exists():
-                                shutil.rmtree(paths.dev_keys)
-                            os.rename(stage_keys, paths.dev_keys)
-                        except BaseException:
-                            if stage_keys.exists():
-                                shutil.rmtree(stage_keys)
-                            raise
-
-                    # Lib & actions.
-                    for part in ("lib", "actions"):
-                        staged_part = stage_root / part
-                        if staged_part.is_dir():
-                            dst_part = paths.deploy_root / part
-                            if dst_part.exists():
-                                os.rename(dst_part, stage_root / f"old-{part}")
-                            os.rename(staged_part, dst_part)
-
-                    # Images & metadata.
-                    if images_changed:
-                        saved_images.mkdir()
-                        paths.images.mkdir(parents=True, exist_ok=True)
-                        os.chmod(paths.images, 0o755)
-                        if os.name == "posix" and os.geteuid() == 0:
-                            os.chown(paths.images, 0, 0)
-                        entries: dict[str, dict] = {}
-                        old_meta = {}
-                        if paths.metadata.is_file():
-                            try:
-                                old_meta = json.loads(paths.metadata.read_bytes()).get("images", {})
-                            except (OSError, ValueError):
-                                old_meta = {}
-                        for cfg in envs.values():
-                            sif = cfg["image"]
-                            dst = paths.images / sif
-                            if images_dir is not None:
-                                src = images_dir / sif
-                                src_hash = sha256_file(src)
-                                old_entry = old_meta.get(sif, {})
-                                if dst.is_file() and old_entry.get("sha256") == src_hash and metadata_entry(dst, digest=src_hash) == old_entry:
-                                    entries[sif] = old_entry
-                                else:
-                                    if dst.is_file():
-                                        # Do not expose a partial backup on ENOSPC.
-                                        copy_image_file(dst, saved_images / sif)
-                                    digest = copy_image_file(src, dst)
-                                    entries[sif] = metadata_entry(dst, digest=digest)
-                            else:
-                                entries[sif] = metadata_entry(dst)
-                        write_image_metadata(paths.images, entries)
-
-                    # Swap app/ and keep .previous/.
-                    if paths.app.exists():
-                        os.rename(paths.app, stage_root / "old-app")
-                    os.rename(staged_app, paths.app)
-                    _install_admin_wrapper(paths)
-
-                    # Install systemd units.
-                    paths.systemd_dir.mkdir(parents=True, exist_ok=True)
-                    unit_paths = []
-                    for name in UNIT_NAMES:
-                        dst = paths.systemd_dir / name
-                        shutil.copyfile(paths.app / "deploy/systemd" / name, dst)
-                        os.chmod(dst, 0o644)
-                        unit_paths.append(dst)
-                    sysops.daemon_reload()
-                    sysops.verify_units([paths.systemd_dir / f"omnibci-fw-pool@{slot_name(eff_prefix, 1)}.service" if n == "omnibci-fw-pool@.service" else paths.systemd_dir / n for n in UNIT_NAMES if n != "omnibci-fw-archive@.service"])
-
-                    # Ensure pool.toml exists before doctor runs.
-                    if existing_pool is None:
-                        write_pool_toml(paths.pool_toml, eff_prefix, eff_slots)
-
-                    # Verify installation before resuming traffic.
-                    sysops.run_doctor()
-
-                    # Promote saved_prev to deploy_root/.previous.
-                    if paths.previous.exists():
-                        old_prev = stage_root / "retiring-previous"
-                        os.rename(paths.previous, old_prev)
-                    os.rename(saved_prev, paths.previous)
-
-                    # Resume archive socket.
-                    sysops.start_unit("omnibci-fw-archive.socket", enable=True)
-
-                # Reconcile runners to desired slot count.
-                reconcile_slots(
-                    paths,
-                    sysops,
-                    deps,
-                    eff_prefix,
-                    eff_slots,
-                    runner_package=pkg_path or runner_package,
-                    wait_timeout=wait_timeout,
-                    token_stdin=token_stdin,
-                    token_provider=(lambda needed: tokens) if need_reg else None,
-                )
-
-                if need_full_stop:
-                    if pause.timer or existing_pool is None:
-                        sysops.start_unit("omnibci-fw-retention.timer", enable=True)
-
-                return {"status": "applied", "prefix": eff_prefix, "slots": eff_slots}
-            except BaseException:
-                if mutated:
-                    restore_src = paths.previous if (paths.previous / "app").is_dir() and not saved_prev.exists() else saved_prev
-                    if restore_src.is_dir():
-                        _restore_previous(paths, sysops, restore_src)
-                        if (restore_src / "app").is_dir():
-                            sysops.run_doctor()
-                pause.resume()
-                raise
-        finally:
-            shutil.rmtree(stage_root, ignore_errors=True)
-    finally:
-        release_lock(lock_fd)
+            old_meta = json.loads(paths.metadata.read_bytes()).get("images", {})
+        except (OSError, ValueError):
+            old_meta = {}
+    for cfg in envs.values():
+        sif = cfg["image"]
+        dst = paths.images / sif
+        if images_dir is not None:
+            src = images_dir / sif
+            src_hash = sha256_file(src)
+            old_entry = old_meta.get(sif, {})
+            if dst.is_file() and old_entry.get("sha256") == src_hash and metadata_entry(dst, digest=src_hash) == old_entry:
+                entries[sif] = old_entry
+            else:
+                if dst.is_file():
+                    # Do not expose a partial backup on ENOSPC.
+                    copy_image_file(dst, saved_images / sif)
+                digest = copy_image_file(src, dst)
+                entries[sif] = metadata_entry(dst, digest=digest)
+        else:
+            entries[sif] = metadata_entry(dst)
+    write_image_metadata(paths.images, entries)
 
 
-def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -> dict:
-    if not (paths.previous / "app").is_dir():
-        raise ValueError("No previous version available to roll back")
-    lock_fd = _lock_ctx(paths.lock_file)
+@contextlib.contextmanager
+def deployment_transaction(paths: Paths, ops: SystemOps, prefix: str, timeout: float):
+    """Recover the pre-change deployment and service state on activation failure."""
+    pause = ServicePause(ops)
+    units = {SOCKET_UNIT, TIMER_UNIT}
+    units.update(f"omnibci-fw-pool@{s}.service" for s in managed_slots(paths, ops, prefix))
+    enabled = {unit for unit in units if ops.unit_enabled(unit)}
+    work = Path(tempfile.mkdtemp(prefix=".recovery-", dir=paths.deploy_root))
+    snapshot = work / "saved"
+    keep = False
     try:
-        pause = ServicePause(sysops)
         try:
-            pause.stop(wait_timeout)
+            pause.stop(timeout)
+            _snapshot_previous(paths, snapshot)
         except BaseException:
             pause.resume()
             raise
+        try:
+            yield snapshot
+            if (snapshot / "app").is_dir():
+                swap_directory(snapshot, paths.previous)
+        except BaseException:
+            # A partial start may already have accepted a job. Drain before changing files.
+            keep = True
+            ServicePause(ops).stop(timeout)
+            if (snapshot / "app").is_dir():
+                _restore_previous(paths, ops, snapshot)
+                if (snapshot / "pool.toml").is_file():
+                    old = read_pool_toml(snapshot / "pool.toml")
+                    write_pool_toml(paths.pool_toml, old["prefix"], old["slots"])
+                ops.run_doctor()
+            units.update(f"omnibci-fw-pool@{s}.service" for s in managed_slots(paths, ops, prefix))
+            for unit in units:
+                if ops.unit_enabled(unit) != (unit in enabled):
+                    (ops.enable_unit if unit in enabled else ops.disable_unit)(unit)
+            pause.resume()
+            keep = False
+            raise
+    finally:
+        if keep:
+            print(f"Recovery incomplete; retained snapshot in {work}", file=sys.stderr)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
 
+
+@deployment_locked
+def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -> dict:
+    if not (paths.previous / "app").is_dir():
+        raise ValueError("No previous version available to roll back")
+    pool = read_pool_toml(paths.pool_toml)
+    if pool is None:
+        raise ValueError("Pool not initialized")
+    with deployment_transaction(paths, sysops, pool["prefix"], wait_timeout) as current:
+        saved_images = paths.previous / "images"
+        if saved_images.is_dir():
+            (current / "images").mkdir()
+            for saved in saved_images.glob("*.sif"):
+                live = paths.images / saved.name
+                if live.is_file():
+                    copy_image_file(live, current / "images" / saved.name)
         _restore_previous(paths, sysops, paths.previous)
         sysops.run_doctor()
-        sysops.start_unit("omnibci-fw-archive.socket", enable=True)
-        pool = read_pool_toml(paths.pool_toml)
-        if pool is not None:
-            for i in range(1, pool["slots"] + 1):
-                sysops.start_unit(f"omnibci-fw-pool@{slot_name(pool['prefix'], i)}.service", enable=True)
-        if pause.timer:
-            sysops.start_unit("omnibci-fw-retention.timer")
-        return {"status": "rolled_back", "pool": pool}
-    finally:
-        release_lock(lock_fd)
+        ensure_aux_services(sysops)
+        for i in range(1, pool["slots"] + 1):
+            sysops.start_unit(f"omnibci-fw-pool@{slot_name(pool['prefix'], i)}.service", enable=True)
+    return {"status": "rolled_back", "pool": pool}
 
 
 def status_report(paths: Paths, sysops: SystemOps) -> dict:
@@ -1580,7 +1669,7 @@ def status_report(paths: Paths, sysops: SystemOps) -> dict:
     if pool is None:
         return {"installed": False}
     prefix, target = pool["prefix"], pool["slots"]
-    configured = _configured_slots(paths, prefix)
+    configured = managed_slots(paths, sysops, prefix)
     target_set = {slot_name(prefix, i) for i in range(1, target + 1)}
     slots_info = []
     enabled_count = 0
@@ -1607,7 +1696,7 @@ def status_report(paths: Paths, sysops: SystemOps) -> dict:
         "installed": True,
         "prefix": prefix,
         "target_slots": target,
-        "configured_slots": len(configured),
+        "configured_slots": sum(s["configured"] for s in slots_info),
         "enabled_slots": enabled_count,
         "running_slots": running_count,
         "archive_socket": sysops.unit_state("omnibci-fw-archive.socket"),
@@ -1652,6 +1741,9 @@ def _download_and_extract_release(repo: str, tag: str | None, dest: Path) -> Pat
     extracted = dest / f"omnibci-fw-builder-{tag}"
     if not extracted.is_dir():
         raise ValueError("Unexpected release archive structure")
+    version, *_ = verify_bundle(extracted)
+    if tag != f"v{version}":
+        raise ValueError("Release version does not match requested tag")
     return extracted
 
 
@@ -1748,12 +1840,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(result, indent=2))
         elif args.command == "scale":
-            pool = read_pool_toml(paths.pool_toml)
-            if pool is None:
-                raise ValueError("Pool not initialized; run deploy/apply.sh first")
-            deps = load_toml(paths.app / "config/dependencies.toml")
             lock_fd = _lock_ctx(paths.lock_file)
             try:
+                pool = read_pool_toml(paths.pool_toml)
+                if pool is None:
+                    raise ValueError("Pool not initialized; run deploy/apply.sh first")
+                deps = load_toml(paths.app / "config/dependencies.toml")
                 reconcile_slots(
                     paths,
                     sysops,
@@ -1815,7 +1907,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(result, indent=2))
         elif args.command == "rollback":
             print(json.dumps(rollback(paths, sysops, wait_timeout=args.wait_timeout), indent=2))
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError, subprocess.SubprocessError) as exc:
         print(f"fw-builder-admin: {exc}", file=sys.stderr)
         return 1
     return 0

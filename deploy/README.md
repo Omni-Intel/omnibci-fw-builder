@@ -34,7 +34,9 @@
 
 新建的 `github-runner` 系统账户使用 `/nonexistent` 作为登记主目录，禁止登录。注册和运行时显式使用 `runtime/<slot>/home`。每次任务前后只清空本实例的 HOME、jobs 和项目工作区。Runner 无法直接访问 `projects/`，通过归档 socket 提交结果。归档和定时清理服务也无法访问 `runtime/`、`cache/`。
 
-已有节点首次切换前先停止接单，等任务和归档完成，再备份并将需要保留的归档放到新根目录的 `projects/`，核对所属账户和权限。旧实例级编译缓存可以舍弃。脚本不自动迁移旧目录或改写现有账户的登记主目录。切换后先用 `history` 和 `verify` 确认历史归档可读。
+### 替换旧节点
+
+采用全新安装。先在旧部署目录之外备齐发行包、四个镜像、开发密钥、Runner 包和依赖。停止调度，等任务、自更新和归档结束后停用并禁用旧实例、清理定时器和归档 socket，移除 GitHub 里的旧注册，再清理旧服务文件与目录。需要保留的历史归档须在清理前单独导出。旧缓存、工作区和注册无需迁移。清理后按下文重新安装，可复用已释放的实例名。
 
 ## 共享编译缓存
 
@@ -55,7 +57,7 @@ sudo fw-builder-admin cache prune                   # 清理已移除或已禁�
 
 ## 环境要求
 
-Linux x86-64 或 ARM64、systemd 257+、用户命名空间、FUSE、Apptainer、Python 3.12+、OpenSSL 3、Bash、GNU coreutils、tar 和 gzip。节点需访问 GitHub API、`codeload.github.com`、Actions 与 Release 下载域。构建容器禁用外网。
+Linux x86-64 或 ARM64、支持 renameat2 目录交换的文件系统、systemd 257+、用户命名空间、FUSE、Apptainer、Python 3.12+、OpenSSL 3、Bash、GNU coreutils、tar 和 gzip。节点需访问 GitHub API、`codeload.github.com`、Actions 与 Release 下载域。构建容器禁用外网。
 
 ## 新节点首装
 
@@ -67,7 +69,7 @@ tar -xzf omnibci-fw-builder-vX.Y.Z.tar.gz
 cd omnibci-fw-builder-vX.Y.Z
 ```
 
-准备四个 SIF 目录（`esp-idf_v6.1.1.sif`、`ncs_v3.4.1.sif`、`arm-gnu_v14.2.1.sif`、`wch-riscv-gcc_v12.2.0.sif`）、开发密钥目录（`stm32-signing.pem`、`e73-signing.pem`、`dongle-signing.pem`）及外部依赖目录（`lib/`、`actions/`）：
+准备包含四个 SIF 的目录（`esp-idf_v6.1.1.sif`、`ncs_v3.4.1.sif`、`arm-gnu_v14.2.1.sif`、`wch-riscv-gcc_v12.2.0.sif`）、开发密钥目录（`stm32-signing.pem`、`e73-signing.pem`、`dongle-signing.pem`）及外部依赖目录（`lib/`、`actions/`）：
 
 ```bash
 sudo ./deploy/apply.sh \
@@ -78,6 +80,8 @@ sudo ./deploy/apply.sh \
     --slots 2
 ```
 
+- `lib/` 需包含同一版本的 ICU 动态库（含 libicuuc 和 libicui18n）及数据文件。安装器重建 soname 链接，验收时以服务账户加载。把各固件工作流锁定的 Action 包放到 `actions/actions_upload-artifact/<commit>.tar.gz` 等允许的目录，文件名与归档内 Git 提交须一致。
+- 如需先验收节点，可指定 `--slots 0`，检查通过后再执行 `sudo fw-builder-admin scale 1 --runner-package /data/actions-runner-linux-x64-2.338.2.tar.gz`。零实例也会启用归档和定时清理。仅首次需要注册时才导入 Runner 包。
 - 离线节点可追加 `--runner-package /data/actions-runner-linux-x64-2.338.2.tar.gz`。
 - 若首装缺少任何必需输入，脚本会一次性列出全部缺项并中止。
 - 需要注册新 Runner 时，短期组织级注册令牌通过交互提示或标准输入传入，不写入参数、日志或配置。解包后若注册失败，可用新令牌重试原命令。若仅有部分注册文件，先核实实例身份，脚本会拒绝覆盖。
@@ -107,12 +111,14 @@ sudo ./deploy/apply.sh --images /data/firmware-images
 - 程序、配置、单元和镜像均无变化时，检查目标实例状态。补启意外停止的实例，保持正常运行的实例不变。等待空闲超时会恢复本次操作已经停止的服务。
 - 升级保留 `pool.toml` 中的目标数量（包括 `0`）、已有注册凭据、编译缓存、私钥和历史归档。
 
+单独更新 ICU 或 Actions 时传入完整的 `--deps /data/runner-deps`。相同版本重新执行会检查管理入口、归档 socket、清理 timer 和实例状态，修复缺失的入口或意外停止的服务。确认首次注册及远端在线状态需到 GitHub 组织 Runner 页面查看。
+
 ## Runner 数量管理
 
 `--slots N` 和 `fw-builder-admin scale N` 接受 `0` 至 `99` 的整数：
 
 ```bash
-sudo fw-builder-admin status    # 查看目标数、已配置数、启用数、运行数、忙闲与版本
+sudo fw-builder-admin status    # 只读查询本地注册文件、运行状态与版本
 sudo fw-builder-admin scale 4   # 扩容至 4，保留 01/02，补齐 03/04
 sudo fw-builder-admin scale 1   # 按 04/03/02 顺序优雅缩容
 sudo fw-builder-admin scale 0   # 等待任务结束后暂停全部 Runner（归档与清理独立运行）
@@ -127,17 +133,20 @@ sudo fw-builder-admin scale 2   # 恢复 01/02
 sudo fw-builder-admin check
 sudo -u github-runner /opt/omnibci-fw-builder/app/fw-builder doctor
 sudo -u github-runner /opt/omnibci-fw-builder/app/fw-builder history --limit 20
+cd /opt/omnibci-fw-builder/app
 sudo -u github-runner env FW_BUILDER_ARCHIVES=/opt/omnibci-fw-builder/projects \
     python3 -EBs -m fw_builder.retention
 ```
 
-若升级检查失败，`apply.sh` / `upgrade` 会自动回退上一版本。也可人工回退：
+新版之间升级失败时，安装器会先排空已启动的实例，再恢复此前的应用、依赖、池配置和服务状态。若排空或恢复本身失败，会报告保留的 `.recovery-*` 目录，请先核实服务和快照再重试。全新安装没有上一版本，修复输入后可重新执行安装。
+
+已有成功升级记录时可人工回退：
 
 ```bash
 sudo fw-builder-admin rollback
 ```
 
-安装器在 `.previous/` 中保留上一版 `app/`、配套 systemd 单元和本轮通过 `--images` 替换的旧镜像。请给镜像备份和临时副本预留磁盘空间。回退时按还原后的文件重新生成镜像元数据，`doctor` 通过后再恢复服务。回退保留当前 `pool.toml`、私钥、注册凭据、缓存和新产生的归档。
+安装器在 `.previous/` 中保留上一版 `app/`、`lib/`、`actions/`、配套 systemd 单元和本轮通过 `--images` 替换的旧镜像。请给镜像备份和临时副本预留磁盘空间。回退时按还原后的文件重新生成镜像元数据，`doctor` 通过后再恢复服务。人工回退保留当前 `pool.toml`、私钥、注册凭据、缓存和新产生的归档。
 
 ## 保留策略
 

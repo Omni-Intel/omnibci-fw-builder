@@ -1,3 +1,4 @@
+import fnmatch
 import hashlib
 import io
 import json
@@ -61,8 +62,13 @@ class FakeSysOps:
         return self.enabled.get(unit, False)
 
     def list_active_units(self, pattern: str) -> list[str]:
-        import fnmatch
         return sorted(u for u, st in self.state.items() if st in ("active", "activating") and fnmatch.fnmatch(u, pattern))
+
+    def enabled_units(self, pattern):
+        return [u for u, enabled in self.enabled.items() if enabled and fnmatch.fnmatch(u, pattern)]
+
+    def enable_unit(self, unit):
+        self.enabled[unit] = True
 
     def daemon_reload(self) -> None:
         self.reloaded += 1
@@ -104,12 +110,17 @@ class FakeSysOps:
         inst = self.paths.instances / slot
         (inst / ".runner").write_text(f'{{"agentName":"{slot}"}}\n', encoding="utf-8")
         (inst / ".credentials").write_text('{"scheme":"OAuth"}\n', encoding="utf-8")
+        for name in (".credentials_rsaparams", ".path", "runsvc.sh"):
+            (inst / name).touch()
         self.registered_calls.append(slot)
 
     def run_doctor(self) -> None:
         if self.fail_doctor_once:
             self.fail_doctor_once = False
             raise RuntimeError("Simulated doctor failure")
+
+    def slot_activity(self, slot: str) -> str:
+        return "idle" if self.unit_state(f"omnibci-fw-pool@{slot}.service") == "active" else "stopped"
 
     def local_runner_version(self, slot: str) -> str:
         return "2.338.2" if (self.paths.instances / slot / ".runner").is_file() else "not-installed"
@@ -140,10 +151,19 @@ class AdminLifecycleTests(unittest.TestCase):
         self.deps_dir = self.root / "in-deps"
         (self.deps_dir / "lib").mkdir(parents=True)
         (self.deps_dir / "lib/libicuuc.so.77.1").write_bytes(b"icu")
-        (self.deps_dir / "actions/actions_checkout").mkdir(parents=True)
+        (self.deps_dir / "lib/libicui18n.so.77.1").write_bytes(b"i18n")
+        (self.deps_dir / "lib/icudt77l.dat").write_bytes(b"data")
+        for name in admin.ACTION_DIRS:
+            self._action(name, "a" * 40)
         self.runner_pkg = self.root / "runner.tar.gz"
         self.runner_pkg.write_bytes(b"fake-runner-tarball")
         self.runner_sha = hashlib.sha256(b"fake-runner-tarball").hexdigest()
+
+    def _action(self, name, commit):
+        folder = self.deps_dir / "actions" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(folder / (commit + ".tar.gz"), "w:gz", pax_headers={"comment": commit}) as tf:
+            tf.addfile(tarfile.TarInfo("action/action.yml"))
 
     def _make_bundle(self, tag: str, commit: str) -> Path:
         out = self.root / f"pkg-{tag}-{commit[:6]}"
@@ -365,6 +385,206 @@ class AdminLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Incomplete registration"):
                 ops.unpack_runner(slot, self.runner_pkg)
             self.assertEqual((inst / ".credentials").read_text(), "partial")
+
+    def test_key_permissions_during_copy_and_on_failure(self):
+        keys = self.paths.keys
+        keys.parent.mkdir(parents=True)
+        pins = {part: "dummy" for part in admin.KEY_PARTS}
+        copy = shutil.copyfileobj
+
+        def check(src, dst):
+            self.assertEqual(os.fstat(dst.fileno()).st_mode & 0o777, 0o600)
+            self.assertEqual(keys.stat().st_mode & 0o777, 0o750)
+            self.assertEqual(next(keys.glob(".stage-*")).stat().st_mode & 0o777, 0o700)
+            copy(src, dst)
+
+        with patch.object(admin, "verify_key_fingerprint"), patch.object(shutil, "copyfileobj", check):
+            admin.install_keys(self.paths, self.keys_dir, pins, os.getgid())
+        before = admin.tree_digest(keys)
+        self.assertEqual(self.paths.dev_keys.stat().st_mode & 0o777, 0o750)
+        self.assertEqual([mode for mode, _ in before.values()], [0o440] * 3)
+        with patch.object(admin, "verify_key_fingerprint", side_effect=ValueError("invalid key")):
+            with self.assertRaisesRegex(ValueError, "invalid key"):
+                admin.install_keys(self.paths, self.keys_dir, pins, os.getgid())
+        self.assertEqual(before, admin.tree_digest(keys))
+
+    def test_deps_only_upgrade_rejection_and_rollback(self):
+        self._install_two()
+        p = self.paths
+        original = [admin.tree_digest(d) for d in (p.lib, p.actions)]
+        (self.deps_dir / "lib/libicuuc.so.77.1").write_bytes(b"updated")
+        self._action("actions_upload-artifact", "c" * 40)
+
+        def apply():
+            return admin.apply_bundle(p, self.ops, self.bundle, deps_dir=self.deps_dir)["status"]
+
+        self.ops.fail_doctor_once = True
+        with self.assertRaisesRegex(RuntimeError, "Simulated doctor"):
+            apply()
+        self.assertEqual(original, [admin.tree_digest(d) for d in (p.lib, p.actions)])
+        self.assertEqual(apply(), "applied")
+        self.assertEqual(apply(), "unchanged")
+        self.assertEqual((p.lib / "libicuuc.so.77.1").read_bytes(), b"updated")
+        self.assertTrue((p.actions / "actions_upload-artifact" / ("c" * 40 + ".tar.gz")).exists())
+        admin.rollback(p, self.ops)
+        self.assertEqual(original, [admin.tree_digest(d) for d in (p.lib, p.actions)])
+        with patch.object(self.ops, "drain_and_stop_slot") as stop:
+            shutil.rmtree(self.deps_dir / "actions/actions_upload-artifact")
+            with self.assertRaisesRegex(ValueError, "Missing Action"):
+                apply()
+            (self.deps_dir / "lib/libicuuc.so.77.1").unlink()
+            with self.assertRaisesRegex(ValueError, "Missing ICU"):
+                apply()
+            stop.assert_not_called()
+
+    def test_late_start_failure_restores_exact_pool_and_units(self):
+        self._install_two()
+        p, ops = self.paths, self.ops
+        v2 = self._make_bundle("v1.0.1", "d" * 40)
+        original_start = ops.start_unit
+        extra = "omnibci-fw-pool@test-fw-03.service"
+        for failing in (admin.SOCKET_UNIT, admin.TIMER_UNIT, extra):
+            def fail(unit, *, enable=False):
+                original_start(unit, enable=enable)
+                if unit == failing and enable:
+                    raise RuntimeError("failed after enabling")
+
+            with self.subTest(failing=failing), patch.object(ops, "start_unit", side_effect=fail):
+                with self.assertRaisesRegex(RuntimeError, "failed after enabling"):
+                    admin.apply_bundle(p, ops, v2, slots=3, token_provider=lambda slots: dict.fromkeys(slots, "test"))
+                self.assertEqual((p.app / "VERSION").read_text().strip(), "1.0.0")
+                self.assertEqual(admin.read_pool_toml(p.pool_toml)["slots"], 2)
+                self.assertEqual(ops.unit_state(extra), "inactive")
+                self.assertFalse(ops.unit_enabled(extra))
+                for unit in (admin.SOCKET_UNIT, admin.TIMER_UNIT, "omnibci-fw-pool@test-fw-01.service",
+                             "omnibci-fw-pool@test-fw-02.service"):
+                    self.assertEqual(ops.unit_state(unit), "active")
+                    self.assertTrue(ops.unit_enabled(unit))
+
+    def test_failed_manual_rollback_restores_current_release(self):
+        self._install_two()
+        self.paths.admin_bin.unlink()
+        admin.apply_bundle(self.paths, self.ops, self._make_bundle("v1.0.1", "d" * 40))
+        self.ops.fail_doctor_once = True
+        with self.assertRaisesRegex(RuntimeError, "Simulated doctor"):
+            admin.rollback(self.paths, self.ops)
+        self.assertEqual((self.paths.app / "VERSION").read_text().strip(), "1.0.1")
+        self.assertEqual((self.paths.previous / "app/VERSION").read_text().strip(), "1.0.0")
+        self.assertEqual(admin.status_report(self.paths, self.ops)["running_slots"], 2)
+
+    def test_same_release_repairs_service_state_and_wrapper(self):
+        self._install_two()
+        p, ops = self.paths, self.ops
+        p.admin_bin.unlink()
+        for unit in (admin.SOCKET_UNIT, admin.TIMER_UNIT):
+            ops.stop_unit_sync(unit)
+            ops.disable_unit(unit)
+        extra = "omnibci-fw-pool@test-fw-08.service"
+        ops.enable_unit(extra)
+        self.assertEqual(admin.apply_bundle(p, ops, self.bundle)["status"], "applied")
+        for unit in (admin.SOCKET_UNIT, admin.TIMER_UNIT):
+            self.assertEqual(ops.unit_state(unit), "active")
+            self.assertTrue(ops.unit_enabled(unit))
+        self.assertFalse(ops.unit_enabled(extra))
+        self.assertTrue(os.access(p.admin_bin, os.X_OK))
+        self.assertEqual(admin.apply_bundle(p, ops, self.bundle)["status"], "unchanged")
+
+    def test_lock_precedes_pool_reads(self):
+        self._install_two()
+        fd = admin._lock_ctx(self.paths.lock_file)
+        try:
+            with patch.object(admin, "read_pool_toml") as read:
+                with self.assertRaisesRegex(RuntimeError, "in progress"):
+                    admin.apply_bundle(self.paths, self.ops, self.bundle)
+                read.assert_not_called()
+        finally:
+            admin.release_lock(fd)
+
+    def test_status_inspects_metadata_without_executing_runner(self):
+        self._install_two()
+        p = self.paths
+        slot = "test-fw-01"
+        inst = p.instances / slot
+        (inst / "bin").mkdir()
+        path = inst / "bin/Runner.Listener.deps.json"
+        path.write_text(json.dumps({"libraries": {"Runner.Listener/2.338.2": {}}}))
+        (inst / ".credentials_rsaparams").unlink()
+        with patch.object(subprocess, "run", side_effect=AssertionError("Unexpected subprocess")):
+            ops = admin.SystemOps(p, skip_systemd=True)
+            report = admin.status_report(p, ops)
+            self.assertEqual(report["configured_slots"], 1)
+            self.assertFalse(report["slots"][0]["configured"])
+            self.assertEqual(report["slots"][0]["version"], "2.338.2")
+            path.write_text("invalid json")
+            self.assertEqual(ops.local_runner_version(slot), "unknown")
+
+    def test_release_tag_matches_embedded_version(self):
+        tag = "v1.0.1"
+        name = f"omnibci-fw-builder-{tag}.tar.gz"
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            tf.add(self.bundle, arcname=name.removesuffix(".tar.gz"))
+        blob = buf.getvalue()
+        sums = f"{hashlib.sha256(blob).hexdigest()}  {name}".encode()
+
+        def download(url, dest, **kwargs):
+            dest.write_bytes(blob if dest.name == name else sums)
+
+        with patch.object(admin, "https_download", side_effect=download):
+            with self.assertRaisesRegex(ValueError, "version does not match"):
+                admin._download_and_extract_release("test/repo", tag, self.root)
+
+    def test_first_registration_retry_restores_auxiliary_services(self):
+        for mock in self._patch_deps_and_keys():
+            self.enterContext(mock)
+        p, ops = self.paths, self.ops
+        args = dict(images_dir=self.images_dir, keys_dir=self.keys_dir, deps_dir=self.deps_dir,
+                    prefix="test-fw", slots=1, runner_package=self.runner_pkg,
+                    token_provider=lambda slots: dict.fromkeys(slots, "dummy"))
+        with patch.object(ops, "register_runner", side_effect=RuntimeError("expired")):
+            with self.assertRaisesRegex(RuntimeError, "expired"):
+                admin.apply_bundle(p, ops, self.bundle, **args)
+        admin.apply_bundle(p, ops, self.bundle, **args)
+        for unit in (admin.TIMER_UNIT, admin.SOCKET_UNIT, "omnibci-fw-pool@test-fw-01.service"):
+            self.assertEqual(ops.unit_state(unit), "active")
+            self.assertTrue(ops.unit_enabled(unit))
+
+    def test_zero_slots_disables_stale_unit_without_registration(self):
+        for mock in self._patch_deps_and_keys():
+            self.enterContext(mock)
+        unit = "omnibci-fw-pool@test-fw-01.service"
+        self.ops.enable_unit(unit)
+        admin.apply_bundle(self.paths, self.ops, self.bundle, prefix="test-fw", slots=0,
+                           images_dir=self.images_dir, keys_dir=self.keys_dir, deps_dir=self.deps_dir)
+        self.assertFalse(self.ops.unit_enabled(unit))
+        self.assertFalse(self.ops.registered_calls)
+
+    def test_inactive_enabled_template_instance_is_discovered(self):
+        wants = self.paths.systemd_dir / "multi-user.target.wants"
+        wants.mkdir(parents=True)
+        for slot in ("test-fw-02", "other-fw-01", "test-fw-00", "test-fw-wrong"):
+            (wants / f"omnibci-fw-pool@{slot}.service").symlink_to("../omnibci-fw-pool@.service")
+        ops = admin.SystemOps(self.paths)
+        with patch.object(ops, "list_active_units", return_value=[]):
+            self.assertEqual(admin.managed_slots(self.paths, ops, "test-fw"), {"test-fw-02"})
+
+    def test_unit_immediately_failed_is_not_ready(self):
+        ops = admin.SystemOps(self.paths)
+        with patch.object(subprocess, "run"), patch.object(ops, "unit_state", return_value="failed"):
+            with self.assertRaisesRegex(RuntimeError, "failed to start"):
+                ops.start_unit("omnibci-fw-pool@test-fw-01.service", enable=True)
+
+    def test_failed_atomic_exchange_leaves_installed_tree_in_place(self):
+        self._install_two()
+        before = admin.tree_digest(self.paths.app)
+        staged = self.root / "next"
+        staged.mkdir()
+        with patch.object(admin.ctypes, "CDLL") as libc:
+            libc.return_value.renameat2.return_value = -1
+            with self.assertRaises(OSError):
+                admin.swap_directory(staged, self.paths.app)
+        self.assertEqual(before, admin.tree_digest(self.paths.app))
+        self.assertTrue(staged.is_dir())
 
     def test_fresh_install_lists_all_missing_inputs_at_once(self):
         with self.assertRaises(ValueError) as ctx:

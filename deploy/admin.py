@@ -5,8 +5,8 @@ import argparse
 import contextlib
 import ctypes
 import dataclasses
-import functools
 import fcntl
+import functools
 import getpass
 import grp
 import hashlib
@@ -173,7 +173,11 @@ def tree_digest(root: Path) -> dict[str, tuple[int, str]]:
     if not root.is_dir():
         return result
     for path in sorted(root.rglob("*")):
-        if path.name == "__pycache__" or "__pycache__" in path.parts or path.suffix == ".pyc":
+        if (
+            path.name == "__pycache__"
+            or "__pycache__" in path.parts
+            or path.suffix == ".pyc"
+        ):
             continue
         rel = path.relative_to(root).as_posix()
         if path.is_symlink():
@@ -188,7 +192,10 @@ def read_pool_toml(path: Path) -> dict | None:
         return None
     ensure_no_symlink(path)
     data = load_toml(path)
-    return {"prefix": validate_prefix(data["prefix"]), "slots": validate_slots(data["slots"])}
+    return {
+        "prefix": validate_prefix(data["prefix"]),
+        "slots": validate_slots(data["slots"]),
+    }
 
 
 def write_pool_toml(path: Path, prefix: str, slots: int) -> None:
@@ -233,7 +240,9 @@ def write_image_metadata(images_dir: Path, entries: dict[str, dict]) -> None:
     meta = images_dir / ".metadata.json"
     if meta.is_symlink():
         raise ValueError(f"Refusing symlink metadata file: {meta}")
-    payload = json.dumps({"version": 1, "images": entries}, indent=2, sort_keys=True) + "\n"
+    payload = (
+        json.dumps({"version": 1, "images": entries}, indent=2, sort_keys=True) + "\n"
+    )
     fd, tmp_name = tempfile.mkstemp(prefix=".meta-", dir=images_dir)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
@@ -252,8 +261,19 @@ def verify_key_fingerprint(key_path: Path, expected: str) -> None:
     if not key_path.is_file():
         raise ValueError(f"Missing key file: {key_path}")
     proc = subprocess.run(
-        ["openssl", "pkey", "-passin", "pass:", "-in", str(key_path), "-pubout", "-outform", "DER"],
+        [
+            "openssl",
+            "pkey",
+            "-passin",
+            "pass:",
+            "-in",
+            str(key_path),
+            "-pubout",
+            "-outform",
+            "DER",
+        ],
         capture_output=True,
+        check=False,
     )
     if proc.returncode != 0:
         raise ValueError(f"Invalid key file: {key_path}")
@@ -327,16 +347,25 @@ def swap_directory(staged: Path, target: Path) -> None:
         raise ValueError(f"Expected a directory: {target}")
     # Linux renameat2(AT_FDCWD, ..., AT_FDCWD, ..., RENAME_EXCHANGE).
     exchange = ctypes.CDLL(None, use_errno=True).renameat2
-    exchange.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    exchange.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
     if exchange(-100, os.fsencode(staged), -100, os.fsencode(target), 2):
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), str(target))
 
 
 def _copy_private_key(src: Path, dst: Path) -> None:
-    with src.open("rb") as inp, os.fdopen(
-        os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-    ) as out:
+    with (
+        src.open("rb") as inp,
+        os.fdopen(
+            os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+        ) as out,
+    ):
         shutil.copyfileobj(inp, out)
 
 
@@ -385,7 +414,10 @@ def stage_lib_dir(deps_dir: Path, dest: Path) -> None:
         if entry.is_symlink() or not entry.is_file():
             continue
         name = entry.name
-        if not (re.fullmatch(r"libicu[a-z0-9]+\.so\.[0-9]+\.[0-9]+", name) or re.fullmatch(r"icudt[0-9]+l\.dat", name)):
+        if not (
+            re.fullmatch(r"libicu[a-z0-9]+\.so\.[0-9]+\.[0-9]+", name)
+            or re.fullmatch(r"icudt[0-9]+l\.dat", name)
+        ):
             continue
         shutil.copyfile(entry, dest / name)
         os.chmod(dest / name, 0o644)
@@ -427,12 +459,20 @@ def validate_deps(root: Path, allowed: list[str]) -> None:
     ensure_no_symlink(lib)
     for name in ("libicuuc", "libicui18n"):
         candidates = list(lib.glob(f"{name}.so.*.*"))
-        if not any(p.is_file() and not p.is_symlink() and p.stat().st_size
-                   and p.with_suffix("").is_symlink() and p.with_suffix("").readlink() == Path(p.name)
-                   for p in candidates):
+        if not any(
+            p.is_file()
+            and not p.is_symlink()
+            and p.stat().st_size
+            and p.with_suffix("").is_symlink()
+            and p.with_suffix("").readlink() == Path(p.name)
+            for p in candidates
+        ):
             raise ValueError(f"Missing ICU library: {name}")
-    if not any(p.is_file() and not p.is_symlink() and p.stat().st_size
-               for pattern in ("icudt*l.dat", "libicudata.so.*.*") for p in lib.glob(pattern)):
+    if not any(
+        p.is_file() and not p.is_symlink() and p.stat().st_size
+        for pattern in ("icudt*l.dat", "libicudata.so.*.*")
+        for p in lib.glob(pattern)
+    ):
         raise ValueError("Missing ICU data")
     for name in allowed:
         folder = root / "actions" / name
@@ -513,7 +553,13 @@ def runner_asset(deps: dict, arch: str | None = None) -> dict:
     return packages[machine]
 
 
-def ensure_runner_package(paths: Paths, deps: dict, supplied: Path | None = None, *, allow_download: bool = True) -> Path:
+def ensure_runner_package(
+    paths: Paths,
+    deps: dict,
+    supplied: Path | None = None,
+    *,
+    allow_download: bool = True,
+) -> Path:
     asset = runner_asset(deps)
     cached = paths.packages / asset["filename"]
     expected = asset["sha256"]
@@ -525,7 +571,11 @@ def ensure_runner_package(paths: Paths, deps: dict, supplied: Path | None = None
             raise ValueError(f"Runner package checksum mismatch: {supplied}")
         paths.packages.mkdir(parents=True, exist_ok=True)
         ensure_no_symlink(paths.packages)
-        if cached.exists() and not cached.is_symlink() and sha256_file(cached) == expected:
+        if (
+            cached.exists()
+            and not cached.is_symlink()
+            and sha256_file(cached) == expected
+        ):
             return cached
         fd, tmp_name = tempfile.mkstemp(prefix=".runner-", dir=paths.packages)
         os.close(fd)
@@ -573,7 +623,9 @@ def _lock_ctx(lock_path: Path):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as exc:
         os.close(fd)
-        raise RuntimeError("Another fw-builder deployment operation is in progress") from exc
+        raise RuntimeError(
+            "Another fw-builder deployment operation is in progress"
+        ) from exc
     return fd
 
 
@@ -592,6 +644,7 @@ def deployment_locked(func):
             return func(paths, *args, **kwargs)
         finally:
             release_lock(fd)
+
     return locked
 
 
@@ -601,7 +654,12 @@ def node_access(paths: Paths, bundled: dict) -> dict:
     if not override.exists():
         return bundled
     info = override.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o022:
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != 0
+        or info.st_gid != 0
+        or info.st_mode & 0o022
+    ):
         raise ValueError("Expected a root-owned, read-only node access policy")
     return load_toml(override)["repositories"]
 
@@ -617,8 +675,11 @@ def cache_pairs(projects: dict, envs: dict) -> set[tuple[str, str]]:
         for env in policy["environments"]:
             cfg = envs.get(env, {})
             size = cfg.get("cache_max_size", "1G")
-            if (type(cfg.get("cache")) is not bool or not isinstance(size, str)
-                    or not re.fullmatch(r"[1-9][0-9]*[KMG]", size)):
+            if (
+                type(cfg.get("cache")) is not bool
+                or not isinstance(size, str)
+                or not re.fullmatch(r"[1-9][0-9]*[KMG]", size)
+            ):
                 raise ValueError(f"Invalid cache policy for {env}")
             if cfg["cache"]:
                 pairs.add((project, env))
@@ -629,8 +690,12 @@ def manage_cache(paths: Paths, action: str, project: str | None = None) -> list[
     """Only clean idle environment directories. Keep active lock inodes stable."""
     if action not in ("status", "clean", "prune"):
         raise ValueError("Unknown cache operation")
-    access = node_access(paths, load_toml(paths.app / "config/access.toml")["repositories"])
-    enabled = cache_pairs(access, load_toml(paths.app / "config/environments.toml")["environments"])
+    access = node_access(
+        paths, load_toml(paths.app / "config/access.toml")["repositories"]
+    )
+    enabled = cache_pairs(
+        access, load_toml(paths.app / "config/environments.toml")["environments"]
+    )
     ensure_no_symlink(paths.cache)
     report = []
     for parent in sorted(paths.cache.iterdir()):
@@ -640,7 +705,11 @@ def manage_cache(paths: Paths, action: str, project: str | None = None) -> list[
         for leaf in sorted(parent.iterdir()):
             ensure_no_symlink(leaf)
             current = (parent.name, leaf.name) in enabled
-            entry = dict(project=parent.name, environment=leaf.name, configured=current)
+            entry = {
+                "project": parent.name,
+                "environment": leaf.name,
+                "configured": current,
+            }
             report.append(entry)
             fd = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
@@ -652,8 +721,11 @@ def manage_cache(paths: Paths, action: str, project: str | None = None) -> list[
                 if action == "status" or (action == "prune" and current):
                     entry["state"] = "idle"
                     if action == "status":
-                        entry["bytes"] = sum(p.lstat().st_size for p in leaf.rglob("*")
-                                             if not p.is_symlink() and p.is_file())
+                        entry["bytes"] = sum(
+                            p.lstat().st_size
+                            for p in leaf.rglob("*")
+                            if not p.is_symlink() and p.is_file()
+                        )
                     continue
                 for child in leaf.iterdir():
                     if not child.is_symlink() and child.is_dir():
@@ -679,7 +751,14 @@ def busy_process(cmdline: str) -> bool:
 class SystemOps:
     """Wrapper over host account, systemd, cgroup, and runner operations."""
 
-    def __init__(self, paths: Paths, *, skip_systemd: bool = False, skip_account: bool = False, skip_doctor: bool = False):
+    def __init__(
+        self,
+        paths: Paths,
+        *,
+        skip_systemd: bool = False,
+        skip_account: bool = False,
+        skip_doctor: bool = False,
+    ):
         self.paths = paths
         self.skip_systemd = skip_systemd
         self.skip_account = skip_account
@@ -694,13 +773,34 @@ class SystemOps:
         except KeyError:
             try:
                 grp.getgrnam(SERVICE_USER)
-                raise ValueError("Existing github-runner group without user; check ownership")
+                raise ValueError(
+                    "Existing github-runner group without user; check ownership"
+                )
             except KeyError:
                 pass
-            if any(d.exists() or d.is_symlink() for d in (self.paths.runtime_root, self.paths.cache, self.paths.projects)):
-                raise ValueError("Existing runtime root without github-runner user; check ownership")
+            if any(
+                d.exists() or d.is_symlink()
+                for d in (
+                    self.paths.runtime_root,
+                    self.paths.cache,
+                    self.paths.projects,
+                )
+            ):
+                raise ValueError(
+                    "Existing runtime root without github-runner user; check ownership"
+                ) from None
             subprocess.run(
-                ["useradd", "--system", "--user-group", "--home-dir", "/nonexistent", "--no-create-home", "--shell", shell, SERVICE_USER],
+                [
+                    "useradd",
+                    "--system",
+                    "--user-group",
+                    "--home-dir",
+                    "/nonexistent",
+                    "--no-create-home",
+                    "--shell",
+                    shell,
+                    SERVICE_USER,
+                ],
                 check=True,
             )
             subprocess.run(["passwd", "-l", SERVICE_USER], check=True)
@@ -738,7 +838,12 @@ class SystemOps:
             os.chmod(path, 0o700)
         else:
             st = path.lstat()
-            if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or st.st_gid != gid or stat.S_IMODE(st.st_mode) != 0o700:
+            if (
+                not stat.S_ISDIR(st.st_mode)
+                or st.st_uid != uid
+                or st.st_gid != gid
+                or stat.S_IMODE(st.st_mode) != 0o700
+            ):
                 raise ValueError(f"Unexpected ownership or mode on {path}")
 
     def ensure_slot_dirs(self, slot: str) -> None:
@@ -779,43 +884,72 @@ class SystemOps:
     def check_resources_for_slots(self, slots: int) -> None:
         if slots == 0:
             return
-        statvfs = os.statvfs(self.paths.runtime_root if self.paths.runtime_root.exists() else self.paths.deploy_root)
+        statvfs = os.statvfs(
+            self.paths.runtime_root
+            if self.paths.runtime_root.exists()
+            else self.paths.deploy_root
+        )
         free_bytes = statvfs.f_bavail * statvfs.f_frsize
         if free_bytes < MIN_FREE_DISK_BYTES:
-            raise ValueError(f"Insufficient disk space: {free_bytes // (1 << 30)} GiB free, need at least {MIN_FREE_DISK_BYTES // (1 << 30)} GiB")
+            raise ValueError(
+                f"Insufficient disk space: {free_bytes // (1 << 30)} GiB free, need at least {MIN_FREE_DISK_BYTES // (1 << 30)} GiB"
+            )
         cpus = os.cpu_count() or 1
         if slots > cpus:
-            print(f"Warning: {slots} runner slots exceed host CPU count ({cpus})", file=sys.stderr)
+            print(
+                f"Warning: {slots} runner slots exceed host CPU count ({cpus})",
+                file=sys.stderr,
+            )
         meminfo = Path("/proc/meminfo")
         if meminfo.is_file():
             for line in meminfo.read_text(encoding="utf-8").splitlines():
                 if line.startswith("MemTotal:"):
                     total_bytes = int(line.split()[1]) * 1024
                     if total_bytes < slots * MIN_MEM_PER_SLOT_BYTES:
-                        print(f"Warning: host RAM ({total_bytes // (1 << 30)} GiB) is tight for {slots} slots", file=sys.stderr)
+                        print(
+                            f"Warning: host RAM ({total_bytes // (1 << 30)} GiB) is tight for {slots} slots",
+                            file=sys.stderr,
+                        )
                     break
 
     def unit_state(self, unit: str) -> str:
         if self.skip_systemd:
             return "inactive"
-        res = subprocess.run(["systemctl", "show", unit, "-p", "ActiveState", "--value"], capture_output=True, text=True)
+        res = subprocess.run(
+            ["systemctl", "show", unit, "-p", "ActiveState", "--value"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
         return (res.stdout.strip() or "unknown") if res.returncode == 0 else "unknown"
 
     def unit_enabled(self, unit: str) -> bool:
         if self.skip_systemd:
             return False
-        res = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True)
+        res = subprocess.run(
+            ["systemctl", "is-enabled", unit],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
         return res.stdout.strip() == "enabled"
 
     def list_active_units(self, pattern: str) -> list[str]:
         if self.skip_systemd:
             return []
         res = subprocess.run(
-            ["systemctl", "list-units", "--no-legend", "--plain", "--state=active,activating,deactivating", pattern],
+            [
+                "systemctl",
+                "list-units",
+                "--no-legend",
+                "--plain",
+                "--state=active,activating,deactivating",
+                pattern,
+            ],
             capture_output=True,
             text=True,
+            check=True,
         )
-        res.check_returncode()
         return [line.split()[0] for line in res.stdout.splitlines() if line.strip()]
 
     def enabled_units(self, pattern: str) -> list[str]:
@@ -835,19 +969,27 @@ class SystemOps:
 
     def verify_units(self, unit_files: list[Path]) -> None:
         if not self.skip_systemd:
-            subprocess.run(["systemd-analyze", "verify", *[str(p) for p in unit_files]], check=True)
+            subprocess.run(
+                ["systemd-analyze", "verify", *[str(p) for p in unit_files]], check=True
+            )
 
     def start_unit(self, unit: str, *, enable: bool = False) -> None:
         if self.skip_systemd:
             return
-        cmd = ["systemctl", "enable", "--now", unit] if enable else ["systemctl", "start", unit]
+        cmd = (
+            ["systemctl", "enable", "--now", unit]
+            if enable
+            else ["systemctl", "start", unit]
+        )
         subprocess.run(cmd, check=True)
         deadline = time.monotonic() + 30
         while True:
             state = self.unit_state(unit)
-            if state == "active":
-                if not unit.startswith("omnibci-fw-pool@") or len(self._listeners(self.cgroup_procs(unit))) == 1:
-                    return
+            if state == "active" and (
+                not unit.startswith("omnibci-fw-pool@")
+                or len(self._listeners(self.cgroup_procs(unit))) == 1
+            ):
+                return
             if state not in ("active", "activating") or time.monotonic() >= deadline:
                 raise RuntimeError(f"Unit failed to start: {unit} ({state})")
             time.sleep(0.25)
@@ -867,20 +1009,33 @@ class SystemOps:
     def cgroup_procs(self, unit: str) -> list[tuple[int, str]]:
         if self.skip_systemd:
             return []
-        res = subprocess.run(["systemctl", "show", unit, "-p", "ControlGroup", "--value"], capture_output=True, text=True)
+        res = subprocess.run(
+            ["systemctl", "show", unit, "-p", "ControlGroup", "--value"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
         cg = res.stdout.strip()
         if res.returncode or not cg.startswith("/") or cg == "/":
             raise RuntimeError(f"Cannot determine cgroup for {unit}")
         procs_file = Path("/sys/fs/cgroup") / cg.lstrip("/") / "cgroup.procs"
         if not procs_file.is_file():
-            raise RuntimeError(f"Cannot read cgroup process list for {unit}: {procs_file}")
+            raise RuntimeError(
+                f"Cannot read cgroup process list for {unit}: {procs_file}"
+            )
         items: list[tuple[int, str]] = []
         for raw in procs_file.read_text(encoding="utf-8").splitlines():
             if not raw.strip():
                 continue
             pid = int(raw.strip())
             try:
-                cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+                cmdline = (
+                    Path(f"/proc/{pid}/cmdline")
+                    .read_bytes()
+                    .replace(b"\x00", b" ")
+                    .decode("utf-8", "replace")
+                    .strip()
+                )
             except FileNotFoundError:
                 continue  # Process exited between the cgroup and /proc reads.
             if not cmdline:
@@ -905,11 +1060,19 @@ class SystemOps:
         jobs_dir = self.paths.runtime_root / slot / "jobs"
         if jobs_dir.is_dir() and any(jobs_dir.iterdir()):
             return "busy"
-        return "idle" if state == "active" and len(self._listeners(procs)) == 1 else "unknown"
+        return (
+            "idle"
+            if state == "active" and len(self._listeners(procs)) == 1
+            else "unknown"
+        )
 
     @staticmethod
     def _listeners(procs: list[tuple[int, str]]) -> list[int]:
-        return [pid for pid, cmd in procs if Path(cmd.partition(" ")[0]).name == "Runner.Listener"]
+        return [
+            pid
+            for pid, cmd in procs
+            if Path(cmd.partition(" ")[0]).name == "Runner.Listener"
+        ]
 
     def _wait_pid_exit(self, pid: int, timeout: float) -> None:
         remaining = max(0.0, timeout)
@@ -946,9 +1109,13 @@ class SystemOps:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeError(f"Timed out waiting for {slot} to become idle; leaving it running")
+                raise RuntimeError(
+                    f"Timed out waiting for {slot} to become idle; leaving it running"
+                )
             if self.unit_state(unit) != "active":
-                raise RuntimeError(f"Cannot confirm active state for {slot}; refusing to stop")
+                raise RuntimeError(
+                    f"Cannot confirm active state for {slot}; refusing to stop"
+                )
             procs = self.cgroup_procs(unit)
             busy = [(pid, cmd) for pid, cmd in procs if busy_process(cmd)]
             jobs_dir = self.paths.runtime_root / slot / "jobs"
@@ -961,7 +1128,9 @@ class SystemOps:
                 continue
             listeners = self._listeners(procs)
             if len(listeners) != 1:
-                raise RuntimeError(f"Cannot identify one listener for {slot}; refusing to stop")
+                raise RuntimeError(
+                    f"Cannot identify one listener for {slot}; refusing to stop"
+                )
             pid = listeners[0]
             # Signal only the identified process, even if it exits and its PID is reused.
             fd = os.pidfd_open(pid)
@@ -975,21 +1144,26 @@ class SystemOps:
                         if re.search(r"^State:\s+T\b", status, re.MULTILINE):
                             break
                         if time.monotonic() >= deadline:
-                            raise RuntimeError(f"Cannot confirm listener pause for {slot}")
+                            raise RuntimeError(
+                                f"Cannot confirm listener pause for {slot}"
+                            )
                         time.sleep(0.02)
                     check_procs = self.cgroup_procs(unit)
-                    if self._listeners(check_procs) != listeners or self.unit_state(unit) != "active":
-                        raise RuntimeError(f"Listener changed for {slot}; refusing to stop")
+                    if (
+                        self._listeners(check_procs) != listeners
+                        or self.unit_state(unit) != "active"
+                    ):
+                        raise RuntimeError(
+                            f"Listener changed for {slot}; refusing to stop"
+                        )
                     if any(busy_process(cmd) for _, cmd in check_procs):
                         continue
                     if jobs_dir.is_dir() and any(jobs_dir.iterdir()):
                         continue
                     self.stop_unit_nowait(unit)
                 finally:
-                    try:
+                    with contextlib.suppress(ProcessLookupError):
                         signal.pidfd_send_signal(fd, signal.SIGCONT)
-                    except ProcessLookupError:
-                        pass
             finally:
                 os.close(fd)
             stop_deadline = time.monotonic() + 60.0
@@ -1011,38 +1185,56 @@ class SystemOps:
             if not active_archives and retention in ("inactive", "failed"):
                 return
             if time.monotonic() >= deadline:
-                raise RuntimeError("Timed out waiting for archive/retention jobs to finish")
+                raise RuntimeError(
+                    "Timed out waiting for archive/retention jobs to finish"
+                )
             time.sleep(0.2)
 
     def unpack_runner(self, slot: str, package: Path) -> None:
         inst = self.paths.instances / slot
         if _is_registered(self.paths, slot):
             return
-        if any((inst / f).exists() for f in (".runner", ".credentials", ".credentials_rsaparams")):
-            raise ValueError(f"Incomplete registration for {slot}; inspect its identity before retrying")
+        if any(
+            (inst / f).exists()
+            for f in (".runner", ".credentials", ".credentials_rsaparams")
+        ):
+            raise ValueError(
+                f"Incomplete registration for {slot}; inspect its identity before retrying"
+            )
         self.ensure_slot_dirs(slot)
         if self.skip_account:
             return
         run_dir = self.paths.runtime_root / slot
         cmd = [
-            "runuser", "-u", SERVICE_USER, "--", "env", "-i",
-            "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
+            "runuser",
+            "-u",
+            SERVICE_USER,
+            "--",
+            "env",
+            "-i",
+            "PATH=/usr/local/bin:/usr/bin:/bin",
+            "LANG=C.UTF-8",
             f"HOME={run_dir / 'home'}",
             f"LD_LIBRARY_PATH={self.paths.lib}",
             f"ICU_DATA={self.paths.lib}",
-            "bash", "-ec",
+            "bash",
+            "-ec",
             # config.sh can fail after extraction (e.g. expired token). Reuse
             # the unpacked installation only if its entry points still work.
-            'cd "$1"\n'
-            'if [[ ! -e bin ]]; then\n'
-            '  tar xzf "$2"\n'
-            '  chmod 700 .\n'
-            '  install -m 700 bin/runsvc.sh runsvc.sh\n'
-            'fi\n'
-            'test -x runsvc.sh\n'
-            'test -x config.sh\n'
-            './config.sh --version',
-            "bash", str(inst), str(package),
+            (
+                'cd "$1"\n'
+                "if [[ ! -e bin ]]; then\n"
+                '  tar xzf "$2"\n'
+                "  chmod 700 .\n"
+                "  install -m 700 bin/runsvc.sh runsvc.sh\n"
+                "fi\n"
+                "test -x runsvc.sh\n"
+                "test -x config.sh\n"
+                "./config.sh --version"
+            ),
+            "bash",
+            str(inst),
+            str(package),
         ]
         subprocess.run(cmd, check=True)
 
@@ -1057,31 +1249,55 @@ class SystemOps:
         run_dir = self.paths.runtime_root / slot
         # Register using the exact same private mount view as omnibci-fw-pool@.service.
         cmd = [
-            "systemd-run", "--pipe", "--wait", "--quiet",
-            "-p", f"User={SERVICE_USER}",
-            "-p", f"Group={SERVICE_USER}",
-            "-p", f"WorkingDirectory={run_dir / 'runner'}",
-            "-p", "ProtectSystem=strict",
-            "-p", "ProtectHome=tmpfs",
-            "-p", "PrivateTmp=yes",
-            "-p", "NoNewPrivileges=yes",
-            "-p", f"TemporaryFileSystem={self.paths.runtime_root}:ro /run:ro {self.paths.instances}:ro",
-            "-p", f"BindPaths={run_dir}",
-            "-p", f"BindPaths={inst}:{run_dir / 'runner'}",
-            "-p", f"BindPaths={run_dir / 'work'}:{run_dir / 'runner/_work'}",
-            "-p", f"BindPaths={run_dir / 'diag'}:{run_dir / 'runner/_diag'}",
-            "-p", f"InaccessiblePaths={self.paths.projects} {self.paths.cache} {self.paths.keys}",
-            "/usr/bin/env", "-i",
+            "systemd-run",
+            "--pipe",
+            "--wait",
+            "--quiet",
+            "-p",
+            f"User={SERVICE_USER}",
+            "-p",
+            f"Group={SERVICE_USER}",
+            "-p",
+            f"WorkingDirectory={run_dir / 'runner'}",
+            "-p",
+            "ProtectSystem=strict",
+            "-p",
+            "ProtectHome=tmpfs",
+            "-p",
+            "PrivateTmp=yes",
+            "-p",
+            "NoNewPrivileges=yes",
+            "-p",
+            f"TemporaryFileSystem={self.paths.runtime_root}:ro /run:ro {self.paths.instances}:ro",
+            "-p",
+            f"BindPaths={run_dir}",
+            "-p",
+            f"BindPaths={inst}:{run_dir / 'runner'}",
+            "-p",
+            f"BindPaths={run_dir / 'work'}:{run_dir / 'runner/_work'}",
+            "-p",
+            f"BindPaths={run_dir / 'diag'}:{run_dir / 'runner/_diag'}",
+            "-p",
+            f"InaccessiblePaths={self.paths.projects} {self.paths.cache} {self.paths.keys}",
+            "/usr/bin/env",
+            "-i",
             f"PATH={self.paths.app}:/usr/local/bin:/usr/bin:/bin",
             "LANG=C.UTF-8",
             f"HOME={run_dir / 'home'}",
             f"LD_LIBRARY_PATH={self.paths.lib}",
             f"ICU_DATA={self.paths.lib}",
-            "bash", "-ec",
-            'IFS= read -rs token && export ACTIONS_RUNNER_INPUT_TOKEN="${token%$\'\\r\'}" && unset token && '
-            'exec ./config.sh --unattended --url "$1" --name "$2" --runnergroup "$3" '
-            '--no-default-labels --labels "$4" --work _work',
-            "bash", url, slot, group, labels,
+            "bash",
+            "-ec",
+            (
+                "IFS= read -rs token && export ACTIONS_RUNNER_INPUT_TOKEN=\"${token%$'\\r'}\" && unset token && "
+                'exec ./config.sh --unattended --url "$1" --name "$2" --runnergroup "$3" '
+                '--no-default-labels --labels "$4" --work _work'
+            ),
+            "bash",
+            url,
+            slot,
+            group,
+            labels,
         ]
         subprocess.run(cmd, input=(token.strip() + "\n").encode("utf-8"), check=True)
 
@@ -1091,17 +1307,39 @@ class SystemOps:
         # Load native libraries only under the unprivileged service account.
         rules = load_toml(self.paths.app / "config/dependencies.toml")
         validate_deps(self.paths.deploy_root, rules["actions"]["allowed"])
-        libraries = sorted(p for p in self.paths.lib.glob("libicu*.so.*") if p.is_symlink())
+        libraries = sorted(
+            p for p in self.paths.lib.glob("libicu*.so.*") if p.is_symlink()
+        )
         if not libraries:
             raise ValueError("Missing ICU soname links")
         subprocess.run(
-            ["runuser", "-u", SERVICE_USER, "--", "env", "-i", "PATH=/usr/bin:/bin",
-             f"LD_LIBRARY_PATH={self.paths.lib}", f"ICU_DATA={self.paths.lib}",
-             "python3", "-IBc", "import ctypes,sys; [ctypes.CDLL(p) for p in sys.argv[1:]]", *libraries],
-            cwd="/", check=True,
+            [
+                "runuser",
+                "-u",
+                SERVICE_USER,
+                "--",
+                "env",
+                "-i",
+                "PATH=/usr/bin:/bin",
+                f"LD_LIBRARY_PATH={self.paths.lib}",
+                f"ICU_DATA={self.paths.lib}",
+                "python3",
+                "-IBc",
+                "import ctypes,sys; [ctypes.CDLL(p) for p in sys.argv[1:]]",
+                *libraries,
+            ],
+            cwd="/",
+            check=True,
         )
         subprocess.run(
-            ["runuser", "-u", SERVICE_USER, "--", str(self.paths.app / "fw-builder"), "doctor"],
+            [
+                "runuser",
+                "-u",
+                SERVICE_USER,
+                "--",
+                str(self.paths.app / "fw-builder"),
+                "doctor",
+            ],
             cwd="/",
             check=True,
         )
@@ -1153,7 +1391,11 @@ def _configured_slots(paths: Paths, prefix: str) -> list[str]:
     if not paths.instances.is_dir():
         return []
     pat = re.compile(rf"{re.escape(prefix)}-(?:0[1-9]|[1-9][0-9])")
-    return sorted(p.name for p in paths.instances.iterdir() if p.is_dir() and pat.fullmatch(p.name))
+    return sorted(
+        p.name
+        for p in paths.instances.iterdir()
+        if p.is_dir() and pat.fullmatch(p.name)
+    )
 
 
 def managed_slots(paths: Paths, ops: SystemOps, prefix: str) -> set[str]:
@@ -1169,8 +1411,16 @@ def managed_slots(paths: Paths, ops: SystemOps, prefix: str) -> set[str]:
 
 def _is_registered(paths: Paths, slot: str) -> bool:
     inst = paths.instances / slot
-    return all((inst / name).is_file() and not (inst / name).is_symlink()
-               for name in (".runner", ".credentials", ".credentials_rsaparams", ".path", "runsvc.sh"))
+    return all(
+        (inst / name).is_file() and not (inst / name).is_symlink()
+        for name in (
+            ".runner",
+            ".credentials",
+            ".credentials_rsaparams",
+            ".path",
+            "runsvc.sh",
+        )
+    )
 
 
 ADMIN_WRAPPER = """#!/bin/bash
@@ -1193,9 +1443,11 @@ def _ensure_admin_wrapper(paths: Paths) -> bool:
     target = paths.admin_script
     if target.exists():
         info = target.lstat()
-        if (stat.S_IMODE(info.st_mode) == 0o755
-                and (os.geteuid() != 0 or (info.st_uid, info.st_gid) == (0, 0))
-                and target.read_bytes() == ADMIN_WRAPPER.encode()):
+        if (
+            stat.S_IMODE(info.st_mode) == 0o755
+            and (os.geteuid() != 0 or (info.st_uid, info.st_gid) == (0, 0))
+            and target.read_bytes() == ADMIN_WRAPPER.encode()
+        ):
             return False
     fd, tmp_name = tempfile.mkstemp(prefix=".admin-", dir=paths.deploy_root)
     try:
@@ -1226,8 +1478,10 @@ def _check_missing_inputs(
     version, revision, envs, dev_pins, deps, access = verify_bundle(bundle)
     del version, revision
     access = node_access(paths, access)
-    cache_pairs(access, envs)  # Reject invalid policy paths before any service is stopped.
-    for env_name, cfg in envs.items():
+    cache_pairs(
+        access, envs
+    )  # Reject invalid policy paths before any service is stopped.
+    for cfg in envs.values():
         sif_name = cfg["image"]
         src = (images_dir / sif_name) if images_dir else None
         dst = paths.images / sif_name
@@ -1255,22 +1509,33 @@ def _check_missing_inputs(
             missing.append("lib/ (pass --deps)")
         if not paths.actions.is_dir():
             missing.append("actions/ (pass --deps)")
-    unregistered = [slot_name(prefix, i) for i in range(1, target_slots + 1) if not _is_registered(paths, slot_name(prefix, i))]
-    if unregistered and runner_package is not None:
-        if not runner_package.is_file() or runner_package.is_symlink():
-            missing.append(f"runner package {runner_package}")
+    unregistered = [
+        slot_name(prefix, i)
+        for i in range(1, target_slots + 1)
+        if not _is_registered(paths, slot_name(prefix, i))
+    ]
+    if (
+        unregistered
+        and runner_package is not None
+        and (not runner_package.is_file() or runner_package.is_symlink())
+    ):
+        missing.append(f"runner package {runner_package}")
     return missing, envs, dev_pins, deps, access
 
 
 def _units_match(bundle: Path, systemd_dir: Path) -> bool:
     for name in UNIT_NAMES:
         installed = systemd_dir / name
-        if not installed.is_file() or sha256_file(installed) != sha256_file(bundle / "deploy/systemd" / name):
+        if not installed.is_file() or sha256_file(installed) != sha256_file(
+            bundle / "deploy/systemd" / name
+        ):
             return False
     return True
 
 
-def _keys_unchanged(paths: Paths, keys_dir: Path | None, *, skip_account: bool = False) -> bool:
+def _keys_unchanged(
+    paths: Paths, keys_dir: Path | None, *, skip_account: bool = False
+) -> bool:
     ensure_no_symlink(paths.keys)
     ensure_no_symlink(paths.dev_keys)
     if not paths.dev_keys.is_dir():
@@ -1280,12 +1545,18 @@ def _keys_unchanged(paths: Paths, keys_dir: Path | None, *, skip_account: bool =
 
     def matches(path: Path, mode: int) -> bool:
         info = path.lstat()
-        return (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, mode)
+        return (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (
+            uid,
+            gid,
+            mode,
+        )
 
     expected_names = {f"{part}-signing.pem" for part in KEY_PARTS}
     if {entry.name for entry in paths.dev_keys.iterdir()} != expected_names:
         if keys_dir is None:
-            raise ValueError("Unexpected entries in development keys directory; inspect it or pass --keys")
+            raise ValueError(
+                "Unexpected entries in development keys directory; inspect it or pass --keys"
+            )
         return False
     if not matches(paths.keys, 0o750) or not matches(paths.dev_keys, 0o750):
         return False
@@ -1316,9 +1587,11 @@ def _images_unchanged(paths: Paths, envs: dict, images_dir: Path | None) -> bool
         actual_meta = metadata_entry(dst, digest=meta[sif].get("sha256", ""))
         if actual_meta != meta[sif]:
             return False
-        if images_dir is not None:
-            if sha256_file(images_dir / sif) != meta[sif]["sha256"]:
-                return False
+        if (
+            images_dir is not None
+            and sha256_file(images_dir / sif) != meta[sif]["sha256"]
+        ):
+            return False
     return True
 
 
@@ -1337,11 +1610,17 @@ class ServicePause:
             slot = unit.removeprefix("omnibci-fw-pool@").removesuffix(".service")
             self.runners.append(unit)
             self.ops.drain_and_stop_slot(slot, disable=False, timeout=timeout)
-        self.timer = self.ops.unit_state("omnibci-fw-retention.timer") in ("active", "activating")
+        self.timer = self.ops.unit_state("omnibci-fw-retention.timer") in (
+            "active",
+            "activating",
+        )
         if self.timer:
             self.ops.stop_unit_sync("omnibci-fw-retention.timer")
         self.ops.wait_for_aux_services_idle(timeout)
-        self.socket = self.ops.unit_state("omnibci-fw-archive.socket") in ("active", "activating")
+        self.socket = self.ops.unit_state("omnibci-fw-archive.socket") in (
+            "active",
+            "activating",
+        )
         if self.socket:
             self.ops.stop_unit_sync("omnibci-fw-archive.socket")
 
@@ -1480,7 +1759,10 @@ def reconcile_slots(
                 if not _is_registered(paths, s):
                     raise RuntimeError(f"Incomplete registration for {s}")
             unit = f"omnibci-fw-pool@{s}.service"
-            if not sysops.unit_enabled(unit) or sysops.unit_state(unit) not in ("active", "activating"):
+            if not sysops.unit_enabled(unit) or sysops.unit_state(unit) not in (
+                "active",
+                "activating",
+            ):
                 started_new.append(s)
                 sysops.start_unit(unit, enable=True)
 
@@ -1490,14 +1772,22 @@ def reconcile_slots(
         for s in reversed(started_new + stopped_old):
             unit = f"omnibci-fw-pool@{s}.service"
             enabled, state = pre_states[s]
-            if state in ("inactive", "failed") and sysops.unit_state(unit) not in ("inactive", "failed"):
+            if state in ("inactive", "failed") and sysops.unit_state(unit) not in (
+                "inactive",
+                "failed",
+            ):
                 sysops.drain_and_stop_slot(s, disable=not enabled, timeout=wait_timeout)
             if sysops.unit_enabled(unit) != enabled:
                 (sysops.enable_unit if enabled else sysops.disable_unit)(unit)
-            if state in ("active", "activating") and sysops.unit_state(unit) in ("inactive", "failed"):
+            if state in ("active", "activating") and sysops.unit_state(unit) in (
+                "inactive",
+                "failed",
+            ):
                 sysops.start_unit(unit)
         if existing_pool is not None:
-            write_pool_toml(paths.pool_toml, existing_pool["prefix"], existing_pool["slots"])
+            write_pool_toml(
+                paths.pool_toml, existing_pool["prefix"], existing_pool["slots"]
+            )
         raise
 
 
@@ -1531,7 +1821,9 @@ def apply_bundle(
     existing_pool = read_pool_toml(paths.pool_toml)
     if existing_pool is not None:
         if prefix is not None and prefix != existing_pool["prefix"]:
-            raise ValueError(f"Cannot change registered pool prefix from {existing_pool['prefix']} to {prefix}")
+            raise ValueError(
+                f"Cannot change registered pool prefix from {existing_pool['prefix']} to {prefix}"
+            )
         eff_prefix = existing_pool["prefix"]
         eff_slots = existing_pool["slots"] if slots is None else validate_slots(slots)
     else:
@@ -1549,13 +1841,17 @@ def apply_bundle(
         prefix=eff_prefix,
     )
     if missing:
-        raise ValueError("Missing required deployment inputs:\n  - " + "\n  - ".join(missing))
+        raise ValueError(
+            "Missing required deployment inputs:\n  - " + "\n  - ".join(missing)
+        )
 
     # Verify the actual input even on unattended upgrades. With no external
     # source, only reinstall the existing set if it matches the release pins.
     key_source = keys_dir if keys_dir is not None else paths.dev_keys
     verify_key_set(key_source, dev_pins)
-    keys_changed = not _keys_unchanged(paths, keys_dir, skip_account=sysops.skip_account)
+    keys_changed = not _keys_unchanged(
+        paths, keys_dir, skip_account=sysops.skip_account
+    )
 
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=paths.deploy_root) as tmp:
         stage = Path(tmp)
@@ -1566,11 +1862,15 @@ def apply_bundle(
             stage_actions_dir(deps_dir, stage / "actions", allowed)
         validate_deps(stage if deps_dir is not None else paths.deploy_root, allowed)
         deps_changed = deps_dir is not None and any(
-            tree_digest(stage / name) != tree_digest(paths.deploy_root / name) for name in ("lib", "actions")
+            tree_digest(stage / name) != tree_digest(paths.deploy_root / name)
+            for name in ("lib", "actions")
         )
         images_changed = not _images_unchanged(paths, envs, images_dir)
         replace_files = (
-            existing_pool is None or keys_changed or deps_changed or images_changed
+            existing_pool is None
+            or keys_changed
+            or deps_changed
+            or images_changed
             or tree_digest(stage / "app") != tree_digest(paths.app)
             or not _units_match(bundle, paths.systemd_dir)
         )
@@ -1579,12 +1879,22 @@ def apply_bundle(
         tokens = {}
         if need_reg:
             runner_package = ensure_runner_package(paths, deps, runner_package)
-            tokens = token_provider(need_reg) if token_provider else _read_tokens(need_reg, from_stdin=token_stdin)
+            tokens = (
+                token_provider(need_reg)
+                if token_provider
+                else _read_tokens(need_reg, from_stdin=token_stdin)
+            )
 
         def activate():
             reconcile_slots(
-                paths, sysops, deps, eff_prefix, eff_slots, runner_package=runner_package,
-                wait_timeout=wait_timeout, token_stdin=token_stdin,
+                paths,
+                sysops,
+                deps,
+                eff_prefix,
+                eff_slots,
+                runner_package=runner_package,
+                wait_timeout=wait_timeout,
+                token_stdin=token_stdin,
                 token_provider=(lambda needed: tokens) if need_reg else None,
             )
 
@@ -1595,11 +1905,19 @@ def apply_bundle(
             repaired = _ensure_admin_wrapper(paths)
             repaired = ensure_aux_services(sysops) or repaired
             known = managed_slots(paths, sysops, eff_prefix)
-            if not need_reg and existing_pool["slots"] == eff_slots and all(
-                sysops.unit_enabled(f"omnibci-fw-pool@{s}.service") == (s in target)
-                and sysops.unit_state(f"omnibci-fw-pool@{s}.service") in (
-                    ("active", "activating") if s in target else ("inactive", "failed")
-                ) for s in known | target
+            if (
+                not need_reg
+                and existing_pool["slots"] == eff_slots
+                and all(
+                    sysops.unit_enabled(f"omnibci-fw-pool@{s}.service") == (s in target)
+                    and sysops.unit_state(f"omnibci-fw-pool@{s}.service")
+                    in (
+                        ("active", "activating")
+                        if s in target
+                        else ("inactive", "failed")
+                    )
+                    for s in known | target
+                )
             ):
                 if not repaired:
                     result["status"] = "unchanged"
@@ -1607,10 +1925,16 @@ def apply_bundle(
                 activate()
             return result
 
-        with deployment_transaction(paths, sysops, eff_prefix, wait_timeout, backup_keys=keys_changed) as previous:
+        with deployment_transaction(
+            paths, sysops, eff_prefix, wait_timeout, backup_keys=keys_changed
+        ) as previous:
             sysops.ensure_account(access, envs)
             if keys_changed:
-                gid = os.getgid() if sysops.skip_account else pwd.getpwnam(SERVICE_USER).pw_gid
+                gid = (
+                    os.getgid()
+                    if sysops.skip_account
+                    else pwd.getpwnam(SERVICE_USER).pw_gid
+                )
                 install_keys(paths, key_source, dev_pins, gid)
             if deps_changed:
                 for name in ("lib", "actions"):
@@ -1635,7 +1959,9 @@ def apply_bundle(
         return result
 
 
-def install_images(paths: Paths, envs: dict, images_dir: Path | None, saved_images: Path) -> None:
+def install_images(
+    paths: Paths, envs: dict, images_dir: Path | None, saved_images: Path
+) -> None:
     saved_images.mkdir()
     paths.images.mkdir(parents=True, exist_ok=True)
     os.chmod(paths.images, 0o755)
@@ -1655,7 +1981,11 @@ def install_images(paths: Paths, envs: dict, images_dir: Path | None, saved_imag
             src = images_dir / sif
             src_hash = sha256_file(src)
             old_entry = old_meta.get(sif, {})
-            if dst.is_file() and old_entry.get("sha256") == src_hash and metadata_entry(dst, digest=src_hash) == old_entry:
+            if (
+                dst.is_file()
+                and old_entry.get("sha256") == src_hash
+                and metadata_entry(dst, digest=src_hash) == old_entry
+            ):
                 entries[sif] = old_entry
             else:
                 if dst.is_file():
@@ -1669,12 +1999,21 @@ def install_images(paths: Paths, envs: dict, images_dir: Path | None, saved_imag
 
 
 @contextlib.contextmanager
-def deployment_transaction(paths: Paths, ops: SystemOps, prefix: str, timeout: float, *, backup_keys: bool = False):
+def deployment_transaction(
+    paths: Paths,
+    ops: SystemOps,
+    prefix: str,
+    timeout: float,
+    *,
+    backup_keys: bool = False,
+):
     """Recover the pre-change deployment and service state on activation failure."""
     _check_admin_target(paths)
     pause = ServicePause(ops)
     units = {SOCKET_UNIT, TIMER_UNIT}
-    units.update(f"omnibci-fw-pool@{s}.service" for s in managed_slots(paths, ops, prefix))
+    units.update(
+        f"omnibci-fw-pool@{s}.service" for s in managed_slots(paths, ops, prefix)
+    )
     enabled = {unit for unit in units if ops.unit_enabled(unit)}
     work = Path(tempfile.mkdtemp(prefix=".recovery-", dir=paths.deploy_root))
     snapshot = work / "saved"
@@ -1707,7 +2046,10 @@ def deployment_transaction(paths: Paths, ops: SystemOps, prefix: str, timeout: f
                     old = read_pool_toml(snapshot / "pool.toml")
                     write_pool_toml(paths.pool_toml, old["prefix"], old["slots"])
                 ops.run_doctor()
-            units.update(f"omnibci-fw-pool@{s}.service" for s in managed_slots(paths, ops, prefix))
+            units.update(
+                f"omnibci-fw-pool@{s}.service"
+                for s in managed_slots(paths, ops, prefix)
+            )
             for unit in units:
                 if ops.unit_enabled(unit) != (unit in enabled):
                     (ops.enable_unit if unit in enabled else ops.disable_unit)(unit)
@@ -1733,7 +2075,9 @@ def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -
     restore_keys = saved_keys.is_dir()
     pins = load_toml(paths.previous / "app/config/development.toml")
     verify_key_set(saved_keys if restore_keys else paths.dev_keys, pins)
-    with deployment_transaction(paths, sysops, pool["prefix"], wait_timeout, backup_keys=restore_keys) as current:
+    with deployment_transaction(
+        paths, sysops, pool["prefix"], wait_timeout, backup_keys=restore_keys
+    ) as current:
         saved_images = paths.previous / "images"
         if saved_images.is_dir():
             (current / "images").mkdir()
@@ -1745,7 +2089,9 @@ def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -
         sysops.run_doctor()
         ensure_aux_services(sysops)
         for i in range(1, pool["slots"] + 1):
-            sysops.start_unit(f"omnibci-fw-pool@{slot_name(pool['prefix'], i)}.service", enable=True)
+            sysops.start_unit(
+                f"omnibci-fw-pool@{slot_name(pool['prefix'], i)}.service", enable=True
+            )
     return {"status": "rolled_back", "pool": pool}
 
 
@@ -1768,15 +2114,17 @@ def status_report(paths: Paths, sysops: SystemOps) -> dict:
             enabled_count += 1
         if state == "active":
             running_count += 1
-        slots_info.append({
-            "slot": slot,
-            "configured": _is_registered(paths, slot),
-            "enabled": enabled,
-            "state": state,
-            "activity": activity,
-            "version": sysops.local_runner_version(slot),
-            "remote": "unknown",
-        })
+        slots_info.append(
+            {
+                "slot": slot,
+                "configured": _is_registered(paths, slot),
+                "enabled": enabled,
+                "state": state,
+                "activity": activity,
+                "version": sysops.local_runner_version(slot),
+                "remote": "unknown",
+            }
+        )
     return {
         "installed": True,
         "prefix": prefix,
@@ -1797,11 +2145,16 @@ def _download_and_extract_release(repo: str, tag: str | None, dest: Path) -> Pat
             conn.request(
                 "GET",
                 f"/repos/{repo}/releases/latest",
-                headers={"User-Agent": "omnibci-fw-builder", "Accept": "application/vnd.github+json"},
+                headers={
+                    "User-Agent": "omnibci-fw-builder",
+                    "Accept": "application/vnd.github+json",
+                },
             )
             resp = conn.getresponse()
             if resp.status != 200:
-                raise RuntimeError(f"Failed to query latest release (HTTP {resp.status})")
+                raise RuntimeError(
+                    f"Failed to query latest release (HTTP {resp.status})"
+                )
             tag = json.loads(resp.read())["tag_name"]
         finally:
             conn.close()
@@ -1845,7 +2198,9 @@ def main(argv: list[str] | None = None) -> int:
     os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     # The installed launcher supplies its own root before the subcommand.
-    parser.add_argument("--deploy-root", type=Path, default=Paths.deploy_root, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--deploy-root", type=Path, default=Paths.deploy_root, help=argparse.SUPPRESS
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_common(p: argparse.ArgumentParser) -> None:
@@ -1857,7 +2212,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_apply = sub.add_parser("apply")
     add_common(p_apply)
-    p_apply.add_argument("--bundle", type=Path, default=Path(__file__).resolve().parents[1])
+    p_apply.add_argument(
+        "--bundle", type=Path, default=Path(__file__).resolve().parents[1]
+    )
     p_apply.add_argument("--images", type=Path)
     p_apply.add_argument("--keys", type=Path)
     p_apply.add_argument("--deps", type=Path)
@@ -1907,7 +2264,11 @@ def main(argv: list[str] | None = None) -> int:
         skip_doctor=args.skip_doctor,
     )
     try:
-        if os.name == "posix" and os.geteuid() != 0 and not (args.skip_systemd and args.skip_account):
+        if (
+            os.name == "posix"
+            and os.geteuid() != 0
+            and not (args.skip_systemd and args.skip_account)
+        ):
             raise PermissionError("Run as root")
         if args.command == "apply":
             result = apply_bundle(
@@ -1917,7 +2278,9 @@ def main(argv: list[str] | None = None) -> int:
                 images_dir=args.images.resolve() if args.images else None,
                 keys_dir=args.keys.resolve() if args.keys else None,
                 deps_dir=args.deps.resolve() if args.deps else None,
-                runner_package=args.runner_package.resolve() if args.runner_package else None,
+                runner_package=args.runner_package.resolve()
+                if args.runner_package
+                else None,
                 slots=args.slots,
                 prefix=args.prefix,
                 wait_timeout=args.wait_timeout,
@@ -1937,7 +2300,9 @@ def main(argv: list[str] | None = None) -> int:
                     deps,
                     pool["prefix"],
                     args.slots,
-                    runner_package=args.runner_package.resolve() if args.runner_package else None,
+                    runner_package=args.runner_package.resolve()
+                    if args.runner_package
+                    else None,
                     wait_timeout=args.wait_timeout,
                     token_stdin=args.token_stdin,
                 )
@@ -1947,7 +2312,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "cache":
             lock_fd = _lock_ctx(paths.lock_file)
             try:
-                print(json.dumps(manage_cache(paths, args.action, args.project), indent=2))
+                print(
+                    json.dumps(manage_cache(paths, args.action, args.project), indent=2)
+                )
             finally:
                 release_lock(lock_fd)
         elif args.command == "status":
@@ -1974,9 +2341,16 @@ def main(argv: list[str] | None = None) -> int:
             if not sysops.skip_account:
                 subprocess.run(
                     [
-                        "runuser", "-u", SERVICE_USER, "--",
-                        "env", f"FW_BUILDER_ARCHIVES={paths.projects}",
-                        "python3", "-EBs", "-m", "fw_builder.retention",
+                        "runuser",
+                        "-u",
+                        SERVICE_USER,
+                        "--",
+                        "env",
+                        f"FW_BUILDER_ARCHIVES={paths.projects}",
+                        "python3",
+                        "-EBs",
+                        "-m",
+                        "fw_builder.retention",
                     ],
                     cwd=str(paths.app),
                     env=env,
@@ -1988,11 +2362,24 @@ def main(argv: list[str] | None = None) -> int:
             repo = deps["release"]["repository"]
             with tempfile.TemporaryDirectory(prefix="fw-upgrade-") as tmp:
                 extracted = _download_and_extract_release(repo, args.version, Path(tmp))
-                result = apply_bundle(paths, sysops, extracted, wait_timeout=args.wait_timeout)
+                result = apply_bundle(
+                    paths, sysops, extracted, wait_timeout=args.wait_timeout
+                )
                 print(json.dumps(result, indent=2))
         elif args.command == "rollback":
-            print(json.dumps(rollback(paths, sysops, wait_timeout=args.wait_timeout), indent=2))
-    except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError, subprocess.SubprocessError) as exc:
+            print(
+                json.dumps(
+                    rollback(paths, sysops, wait_timeout=args.wait_timeout), indent=2
+                )
+            )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        RuntimeError,
+        tarfile.TarError,
+        subprocess.SubprocessError,
+    ) as exc:
         print(f"admin: {exc}", file=sys.stderr)
         return 1
     return 0

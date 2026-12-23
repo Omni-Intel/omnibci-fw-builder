@@ -34,31 +34,57 @@ class ArchiveTests(unittest.TestCase):
             "mtime_ns": 4,
             "ctime_ns": 5,
         }
-        self.info = dict(
-            name="new-target", project=p.name, repository=p.repository, run="1-1",
-            environment=env, image_sha256=self.ident["sha256"], commit="a" * 40,
-            ref="refs/heads/dev/test", builder_commit=revision(), runner="test-fw-01",
-            files=inventory(self.dist),
-        )
+        self.info = {
+            "name": "new-target",
+            "project": p.name,
+            "repository": p.repository,
+            "run": "1-1",
+            "environment": env,
+            "image_sha256": self.ident["sha256"],
+            "commit": "a" * 40,
+            "ref": "refs/heads/dev/test",
+            "builder_commit": revision(),
+            "runner": "test-fw-01",
+            "files": inventory(self.dist),
+        }
 
     def send(self, body=b"hello", *, ident=None):
-        with patch("fw_builder.publish.image_identity", return_value=ident or self.ident):
-            receive(io.BytesIO(json.dumps(self.info).encode() + b"\n" + body), self.root)
+        with patch(
+            "fw_builder.publish.image_identity", return_value=ident or self.ident
+        ):
+            receive(
+                io.BytesIO(json.dumps(self.info).encode() + b"\n" + body), self.root
+            )
 
     def test_reject_bad_transfer(self):
         for body in (b"hell", b"helloo", b"jello"):
             with self.assertRaises(ValueError):
                 self.send(body)
-        for field in ("commit", "name", "run", "project", "image_sha256", "repository", "runner"):
-            with patch.dict(self.info, {field: "../bad"}), self.assertRaises((KeyError, ValueError)):
+        for field in (
+            "commit",
+            "name",
+            "run",
+            "project",
+            "image_sha256",
+            "repository",
+            "runner",
+        ):
+            with (
+                patch.dict(self.info, {field: "../bad"}),
+                self.assertRaises((KeyError, ValueError)),
+            ):
                 self.send()
         self.assertFalse(list(self.root.rglob("build-info.json")))
 
     def test_reject_image_change_during_receive(self):
         changed = dict(self.ident, sha256="c" * 64)
-        with patch("fw_builder.publish.image_identity", side_effect=[self.ident, changed]):
-            with self.assertRaises(ValueError):
-                receive(io.BytesIO(json.dumps(self.info).encode() + b"\nhello"), self.root)
+        with (
+            patch(
+                "fw_builder.publish.image_identity", side_effect=[self.ident, changed]
+            ),
+            self.assertRaises(ValueError),
+        ):
+            receive(io.BytesIO(json.dumps(self.info).encode() + b"\nhello"), self.root)
         self.assertFalse(list(self.root.rglob("build-info.json")))
 
     def test_file_safety(self):
@@ -89,9 +115,14 @@ class ArchiveTests(unittest.TestCase):
 
     def test_retention_limits(self):
         for i in range(12):
-            self.info["run"] = f"{i+1}-1"
+            self.info["run"] = f"{i + 1}-1"
             self.send()
-        args = (self.root, self.project, "new-target", datetime.now(UTC) + timedelta(days=31))
+        args = (
+            self.root,
+            self.project,
+            "new-target",
+            datetime.now(UTC) + timedelta(days=31),
+        )
         self.assertEqual(prune_group(*args, False), 0)
         self.assertEqual(prune_group(*args, True), 2)
         self.assertEqual(len(list(self.root.rglob("build-info.json"))), 10)

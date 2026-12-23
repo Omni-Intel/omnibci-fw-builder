@@ -38,7 +38,18 @@ EXECUTABLE_FILES = {
     "deploy/hooks/cleanup.sh",
 }
 
-FORBIDDEN_SUFFIXES = (".sif", ".pem", ".key", ".bin", ".elf", ".hex", ".tar.gz", ".tar.xz", ".pyc", ".so")
+FORBIDDEN_SUFFIXES = (
+    ".sif",
+    ".pem",
+    ".key",
+    ".bin",
+    ".elf",
+    ".hex",
+    ".tar.gz",
+    ".tar.xz",
+    ".pyc",
+    ".so",
+)
 FORBIDDEN_NAMES = {".runner", ".credentials", ".credentials_rsaparams", ".env"}
 
 
@@ -49,7 +60,11 @@ def collect_files(source_root: Path) -> list[tuple[str, Path]]:
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"Missing required release file: {rel}")
         found[rel] = path
-    for folder, pattern in (("fw_builder", "*.py"), ("config", "*.toml"), ("tests", "*.py")):
+    for folder, pattern in (
+        ("fw_builder", "*.py"),
+        ("config", "*.toml"),
+        ("tests", "*.py"),
+    ):
         base = source_root / folder
         if not base.is_dir():
             raise ValueError(f"Missing directory: {folder}")
@@ -59,7 +74,11 @@ def collect_files(source_root: Path) -> list[tuple[str, Path]]:
             found[f"{folder}/{path.name}"] = path
     for rel, path in found.items():
         name = Path(rel).name
-        if rel.startswith("images/") or name in FORBIDDEN_NAMES or any(rel.endswith(s) for s in FORBIDDEN_SUFFIXES):
+        if (
+            rel.startswith("images/")
+            or name in FORBIDDEN_NAMES
+            or any(rel.endswith(s) for s in FORBIDDEN_SUFFIXES)
+        ):
             raise ValueError(f"Forbidden file in release bundle: {rel}")
         raw = path.read_bytes()
         if b"\x00" in raw:
@@ -67,7 +86,9 @@ def collect_files(source_root: Path) -> list[tuple[str, Path]]:
     return sorted(found.items())
 
 
-def build_release(source_root: Path, output_dir: Path, tag: str, commit: str) -> tuple[Path, Path]:
+def build_release(
+    source_root: Path, output_dir: Path, tag: str, commit: str
+) -> tuple[Path, Path]:
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError(f"Invalid release tag: {tag}")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -86,50 +107,52 @@ def build_release(source_root: Path, output_dir: Path, tag: str, commit: str) ->
 
     import gzip
 
-    with archive_path.open("wb") as raw_out:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, mtime=0) as gz:
-            with tarfile.open(fileobj=gz, mode="w") as tar:
-                seen_dirs: set[str] = set()
+    with (
+        archive_path.open("wb") as raw_out,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w") as tar,
+    ):
+        seen_dirs: set[str] = set()
 
-                def add_dir(arc_dir: str) -> None:
-                    if arc_dir in seen_dirs:
-                        return
-                    parent = str(Path(arc_dir).parent).replace("\\", "/")
-                    if parent != "." and parent != arc_dir:
-                        add_dir(parent)
-                    info = tarfile.TarInfo(arc_dir)
-                    info.type = tarfile.DIRTYPE
-                    info.mode = 0o755
-                    info.uid = 0
-                    info.gid = 0
-                    info.uname = ""
-                    info.gname = ""
-                    info.mtime = 0
-                    tar.addfile(info)
-                    seen_dirs.add(arc_dir)
+        def add_dir(arc_dir: str) -> None:
+            if arc_dir in seen_dirs:
+                return
+            parent = str(Path(arc_dir).parent).replace("\\", "/")
+            if parent != "." and parent != arc_dir:
+                add_dir(parent)
+            info = tarfile.TarInfo(arc_dir)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            info.mtime = 0
+            tar.addfile(info)
+            seen_dirs.add(arc_dir)
 
-                def add_bytes(rel: str, data: bytes, mode: int) -> None:
-                    arc_name = f"{stem}/{rel}"
-                    parent = str(Path(arc_name).parent).replace("\\", "/")
-                    add_dir(parent)
-                    info = tarfile.TarInfo(arc_name)
-                    info.type = tarfile.REGTYPE
-                    info.mode = mode
-                    info.size = len(data)
-                    info.uid = 0
-                    info.gid = 0
-                    info.uname = ""
-                    info.gname = ""
-                    info.mtime = 0
-                    tar.addfile(info, io.BytesIO(data))
+        def add_bytes(rel: str, data: bytes, mode: int) -> None:
+            arc_name = f"{stem}/{rel}"
+            parent = str(Path(arc_name).parent).replace("\\", "/")
+            add_dir(parent)
+            info = tarfile.TarInfo(arc_name)
+            info.type = tarfile.REGTYPE
+            info.mode = mode
+            info.size = len(data)
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            info.mtime = 0
+            tar.addfile(info, io.BytesIO(data))
 
-                add_dir(stem)
-                for rel, path in files:
-                    data = path.read_bytes().replace(b"\r\n", b"\n")
-                    mode = 0o755 if rel in EXECUTABLE_FILES else 0o644
-                    add_bytes(rel, data, mode)
-                add_bytes("VERSION", f"{version}\n".encode("ascii"), 0o644)
-                add_bytes("REVISION", f"{commit}\n".encode("ascii"), 0o644)
+        add_dir(stem)
+        for rel, path in files:
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+            mode = 0o755 if rel in EXECUTABLE_FILES else 0o644
+            add_bytes(rel, data, mode)
+        add_bytes("VERSION", f"{version}\n".encode("ascii"), 0o644)
+        add_bytes("REVISION", f"{commit}\n".encode("ascii"), 0o644)
 
     digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
     sums_path.write_text(f"{digest}  {archive_path.name}\n", encoding="ascii")
@@ -138,13 +161,17 @@ def build_release(source_root: Path, output_dir: Path, tag: str, commit: str) ->
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument(
+        "--source", type=Path, default=Path(__file__).resolve().parents[1]
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit", required=True)
     args = parser.parse_args(argv)
     try:
-        archive_path, sums_path = build_release(args.source.resolve(), args.output_dir.resolve(), args.tag, args.commit)
+        archive_path, sums_path = build_release(
+            args.source.resolve(), args.output_dir.resolve(), args.tag, args.commit
+        )
     except (OSError, ValueError, KeyError) as exc:
         print(f"package_release: {exc}", file=sys.stderr)
         return 1

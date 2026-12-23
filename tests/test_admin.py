@@ -62,10 +62,18 @@ class FakeSysOps:
         return self.enabled.get(unit, False)
 
     def list_active_units(self, pattern: str) -> list[str]:
-        return sorted(u for u, st in self.state.items() if st in ("active", "activating") and fnmatch.fnmatch(u, pattern))
+        return sorted(
+            u
+            for u, st in self.state.items()
+            if st in ("active", "activating") and fnmatch.fnmatch(u, pattern)
+        )
 
     def enabled_units(self, pattern):
-        return [u for u, enabled in self.enabled.items() if enabled and fnmatch.fnmatch(u, pattern)]
+        return [
+            u
+            for u, enabled in self.enabled.items()
+            if enabled and fnmatch.fnmatch(u, pattern)
+        ]
 
     def enable_unit(self, unit):
         self.enabled[unit] = True
@@ -120,10 +128,18 @@ class FakeSysOps:
             raise RuntimeError("Simulated doctor failure")
 
     def slot_activity(self, slot: str) -> str:
-        return "idle" if self.unit_state(f"omnibci-fw-pool@{slot}.service") == "active" else "stopped"
+        return (
+            "idle"
+            if self.unit_state(f"omnibci-fw-pool@{slot}.service") == "active"
+            else "stopped"
+        )
 
     def local_runner_version(self, slot: str) -> str:
-        return "2.338.2" if (self.paths.instances / slot / ".runner").is_file() else "not-installed"
+        return (
+            "2.338.2"
+            if (self.paths.instances / slot / ".runner").is_file()
+            else "not-installed"
+        )
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX deployment tests")
@@ -141,7 +157,12 @@ class AdminLifecycleTests(unittest.TestCase):
         self.bundle = self._make_bundle("v1.0.0", "a" * 40)
         self.images_dir = self.root / "in-images"
         self.images_dir.mkdir()
-        for name in ("esp-idf_v6.1.1.sif", "ncs_v3.4.1.sif", "arm-gnu_v14.2.1.sif", "wch-riscv-gcc_v12.2.0.sif"):
+        for name in (
+            "esp-idf_v6.1.1.sif",
+            "ncs_v3.4.1.sif",
+            "arm-gnu_v14.2.1.sif",
+            "wch-riscv-gcc_v12.2.0.sif",
+        ):
             (self.images_dir / name).write_bytes(f"image:{name}:v1".encode())
         self.keys_dir = self.root / "in-keys"
         self.keys_dir.mkdir()
@@ -161,7 +182,9 @@ class AdminLifecycleTests(unittest.TestCase):
     def _action(self, name, commit):
         folder = self.deps_dir / "actions" / name
         folder.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(folder / (commit + ".tar.gz"), "w:gz", pax_headers={"comment": commit}) as tf:
+        with tarfile.open(
+            folder / (commit + ".tar.gz"), "w:gz", pax_headers={"comment": commit}
+        ) as tf:
             tf.addfile(tarfile.TarInfo("action/action.yml"))
 
     def _make_bundle(self, tag: str, commit: str) -> Path:
@@ -170,9 +193,16 @@ class AdminLifecycleTests(unittest.TestCase):
         src = self.repo
         if tag != "v1.0.0":
             src = self.root / f"src-{tag}"
-            shutil.copytree(self.repo, src, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(
+                self.repo, src, ignore=shutil.ignore_patterns(".git", "__pycache__")
+            )
             py = src / "pyproject.toml"
-            py.write_text(py.read_text(encoding="utf-8").replace('version = "1.0.0"', f'version = "{tag[1:]}"'), encoding="utf-8")
+            py.write_text(
+                py.read_text(encoding="utf-8").replace(
+                    'version = "1.0.0"', f'version = "{tag[1:]}"'
+                ),
+                encoding="utf-8",
+            )
         archive_path, _ = build_release(src, out, tag, commit)
         extracted = out / "extracted"
         with tarfile.open(archive_path, mode="r:gz") as tar:
@@ -182,17 +212,31 @@ class AdminLifecycleTests(unittest.TestCase):
     def _patch_deps_and_keys(self):
         return (
             patch.object(admin, "verify_key_fingerprint", return_value=None),
-            patch.object(admin, "runner_asset", return_value={"filename": "actions-runner.tar.gz", "url": "https://github.com/actions/runner/x", "sha256": self.runner_sha}),
+            patch.object(
+                admin,
+                "runner_asset",
+                return_value={
+                    "filename": "actions-runner.tar.gz",
+                    "url": "https://github.com/actions/runner/x",
+                    "sha256": self.runner_sha,
+                },
+            ),
         )
 
     def _install_two(self):
         for patcher in self._patch_deps_and_keys():
             self.enterContext(patcher)
         admin.apply_bundle(
-            self.paths, self.ops, self.bundle,
-            images_dir=self.images_dir, keys_dir=self.keys_dir, deps_dir=self.deps_dir,
-            runner_package=self.runner_pkg, prefix="test-fw", slots=2,
-            token_provider=lambda slots: {s: "fixture" for s in slots},
+            self.paths,
+            self.ops,
+            self.bundle,
+            images_dir=self.images_dir,
+            keys_dir=self.keys_dir,
+            deps_dir=self.deps_dir,
+            runner_package=self.runner_pkg,
+            prefix="test-fw",
+            slots=2,
+            token_provider=lambda slots: dict.fromkeys(slots, "fixture"),
         )
 
     def test_shared_cache_survives_scale_upgrade_and_prunes_only_idle_data(self):
@@ -202,11 +246,19 @@ class AdminLifecycleTests(unittest.TestCase):
         p = self.paths
         self.assertEqual(p.runtime_root, p.deploy_root / "runtime")
         self.assertTrue((p.projects / "bciband/archive").is_dir())
-        self.assertEqual({str(d.relative_to(p.cache)) for d in p.cache.glob("*/*")}, {
-            "esp32/esp-idf-v6.1.1", "esp32-v2/esp-idf-v6.1.1", "stm32/ncs-v3.4.1",
-            "stm32-wifi/esp-idf-v6.1.1", "stm32-wifi/arm-gnu-v14.2.1",
-            "ch585f/ncs-v3.4.1", "ch585f/wch-riscv-gcc-v12.2.0", "bciband/wch-riscv-gcc-v12.2.0",
-        })
+        self.assertEqual(
+            {str(d.relative_to(p.cache)) for d in p.cache.glob("*/*")},
+            {
+                "esp32/esp-idf-v6.1.1",
+                "esp32-v2/esp-idf-v6.1.1",
+                "stm32/ncs-v3.4.1",
+                "stm32-wifi/esp-idf-v6.1.1",
+                "stm32-wifi/arm-gnu-v14.2.1",
+                "ch585f/ncs-v3.4.1",
+                "ch585f/wch-riscv-gcc-v12.2.0",
+                "bciband/wch-riscv-gcc-v12.2.0",
+            },
+        )
         env = "esp-idf-v6.1.1"
         cache = p.cache / "esp32" / env
         other = p.cache / "esp32-v2" / env
@@ -217,7 +269,9 @@ class AdminLifecycleTests(unittest.TestCase):
         admin.rollback(p, self.ops)
         self.assertEqual(admin.manage_cache(p, "status", "esp32")[0]["bytes"], 3)
         with cache_lease(cache), cache_lease(cache):
-            self.assertEqual(admin.manage_cache(p, "clean", "esp32")[0]["state"], "busy")
+            self.assertEqual(
+                admin.manage_cache(p, "clean", "esp32")[0]["state"], "busy"
+            )
         retired = p.cache / "esp32" / "old-version"
         retired.mkdir()
         (retired / "marker").touch()
@@ -239,18 +293,31 @@ class AdminLifecycleTests(unittest.TestCase):
     def test_cache_policy_requires_safe_names(self):
         for key, env in (("../keys", "valid"), ("valid", "../keys")):
             with self.assertRaisesRegex(ValueError, "Invalid project"):
-                admin.cache_pairs({key: {"environments": [env]}}, {env: {"cache": True}})
+                admin.cache_pairs(
+                    {key: {"environments": [env]}}, {env: {"cache": True}}
+                )
 
     def test_installed_archive_execstart_loads_local_module(self):
         self._install_two()
         unit = self.paths.systemd_dir / "omnibci-fw-archive@.service"
-        command = next(line.split("=", 1)[1] for line in unit.read_text().splitlines()
-                       if line.startswith("ExecStart="))
+        command = next(
+            line.split("=", 1)[1]
+            for line in unit.read_text().splitlines()
+            if line.startswith("ExecStart=")
+        )
         # Empty input reaches the receiver's header check without touching host archives.
-        proc = subprocess.run(shlex.split(command), cwd=self.paths.app, input=b"", capture_output=True)
+        proc = subprocess.run(
+            shlex.split(command),
+            cwd=self.paths.app,
+            input=b"",
+            capture_output=True,
+            check=False,
+        )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn(b"Invalid header", proc.stderr, proc.stderr)
-        self.assertIn(str(self.paths.app / "fw_builder/publish.py").encode(), proc.stderr)
+        self.assertIn(
+            str(self.paths.app / "fw_builder/publish.py").encode(), proc.stderr
+        )
 
     def test_partial_drain_timeout_restores_prior_runners(self):
         self._install_two()
@@ -259,7 +326,10 @@ class AdminLifecycleTests(unittest.TestCase):
         original = self.ops.state.copy()
         self.ops.fail_drain_slots.add("test-fw-01")
         for change in (admin.apply_bundle, admin.rollback):
-            with self.subTest(change=change.__name__), self.assertRaisesRegex(RuntimeError, "Timed out"):
+            with (
+                self.subTest(change=change.__name__),
+                self.assertRaisesRegex(RuntimeError, "Timed out"),
+            ):
                 if change is admin.rollback:
                     change(self.paths, self.ops)
                 else:
@@ -270,9 +340,15 @@ class AdminLifecycleTests(unittest.TestCase):
     def test_auxiliary_wait_failure_and_unchanged_apply_repair(self):
         self._install_two()
         original = self.ops.state.copy()
-        with patch.object(self.ops, "wait_for_aux_services_idle", side_effect=RuntimeError("busy")):
-            with self.assertRaisesRegex(RuntimeError, "busy"):
-                admin.apply_bundle(self.paths, self.ops, self._make_bundle("v1.0.1", "b" * 40))
+        with (
+            patch.object(
+                self.ops, "wait_for_aux_services_idle", side_effect=RuntimeError("busy")
+            ),
+            self.assertRaisesRegex(RuntimeError, "busy"),
+        ):
+            admin.apply_bundle(
+                self.paths, self.ops, self._make_bundle("v1.0.1", "b" * 40)
+            )
         self.assertEqual(self.ops.state, original)
         self.ops.state["omnibci-fw-pool@test-fw-02.service"] = "inactive"
         admin.apply_bundle(self.paths, self.ops, self.bundle)
@@ -291,17 +367,23 @@ class AdminLifecycleTests(unittest.TestCase):
             self.assertEqual(image.read_bytes(), old)
             entries = json.loads(self.paths.metadata.read_bytes())["images"]
             for filename, entry in entries.items():
-                self.assertEqual(entry, admin.metadata_entry(self.paths.images / filename))
+                self.assertEqual(
+                    entry, admin.metadata_entry(self.paths.images / filename)
+                )
             self.assertEqual(self.ops.state, original)
 
         self.ops.fail_doctor_once = True
         with patch.object(self.ops, "run_doctor", wraps=self.ops.run_doctor) as doctor:
             with self.assertRaisesRegex(RuntimeError, "Simulated doctor"):
-                admin.apply_bundle(self.paths, self.ops, self.bundle, images_dir=self.images_dir)
+                admin.apply_bundle(
+                    self.paths, self.ops, self.bundle, images_dir=self.images_dir
+                )
             self.assertEqual(doctor.call_count, 2)
         check_restored()
 
-        admin.apply_bundle(self.paths, self.ops, self.bundle, images_dir=self.images_dir)
+        admin.apply_bundle(
+            self.paths, self.ops, self.bundle, images_dir=self.images_dir
+        )
         self.assertEqual(image.read_bytes(), b"replacement")
         self.assertEqual((self.paths.previous / "images" / name).read_bytes(), old)
         admin.rollback(self.paths, self.ops)
@@ -309,37 +391,57 @@ class AdminLifecycleTests(unittest.TestCase):
 
     def test_drain_requires_reliable_unit_and_listener(self):
         ops = admin.SystemOps(self.paths)
-        for state, procs in (("unknown", []), ("active", []), ("active", [(1, "runsvc.sh")]),
-                             ("active", [(2, "Runner.Listener"), (3, "Runner.Listener")])):
-            with (self.subTest(state=state, procs=procs),
-                  patch.object(ops, "unit_state", return_value=state),
-                  patch.object(ops, "cgroup_procs", return_value=procs),
-                  patch.object(ops, "disable_unit") as disable,
-                  patch.object(ops, "stop_unit_nowait") as stop,
-                  patch.object(admin.os, "pidfd_open") as signal_target):
+        for state, procs in (
+            ("unknown", []),
+            ("active", []),
+            ("active", [(1, "runsvc.sh")]),
+            ("active", [(2, "Runner.Listener"), (3, "Runner.Listener")]),
+        ):
+            with (
+                self.subTest(state=state, procs=procs),
+                patch.object(ops, "unit_state", return_value=state),
+                patch.object(ops, "cgroup_procs", return_value=procs),
+                patch.object(ops, "disable_unit") as disable,
+                patch.object(ops, "stop_unit_nowait") as stop,
+                patch.object(admin.os, "pidfd_open") as signal_target,
+            ):
                 with self.assertRaises(RuntimeError):
                     ops.drain_and_stop_slot("test-fw-01", disable=True, timeout=1)
                 signal_target.assert_not_called()
                 stop.assert_not_called()
                 disable.assert_not_called()
         for status, path in ((0, ""), (1, "/not-a-unit")):
-            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], status, path)):
-                with self.assertRaises(RuntimeError):
-                    ops.cgroup_procs("test.service")
+            with (
+                patch.object(
+                    subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], status, path),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                ops.cgroup_procs("test.service")
 
     def test_listener_resumed_if_second_scan_fails(self):
         ops = admin.SystemOps(self.paths)
-        with (patch.object(ops, "unit_state", return_value="active"),
-              patch.object(ops, "cgroup_procs", side_effect=[[(123, "/bin/Runner.Listener run")], []]),
-              patch.object(ops, "stop_unit_nowait") as stop,
-              patch.object(os, "pidfd_open", return_value=12),
-              patch.object(os, "close"),
-              patch.object(Path, "read_text", return_value="State:\tT (stopped)\n"),
-              patch.object(admin.signal, "pidfd_send_signal") as send):
+        with (
+            patch.object(ops, "unit_state", return_value="active"),
+            patch.object(
+                ops,
+                "cgroup_procs",
+                side_effect=[[(123, "/bin/Runner.Listener run")], []],
+            ),
+            patch.object(ops, "stop_unit_nowait") as stop,
+            patch.object(os, "pidfd_open", return_value=12),
+            patch.object(os, "close"),
+            patch.object(Path, "read_text", return_value="State:\tT (stopped)\n"),
+            patch.object(admin.signal, "pidfd_send_signal") as send,
+        ):
             with self.assertRaisesRegex(RuntimeError, "Listener changed"):
                 ops.drain_and_stop_slot("test-fw-01", disable=True, timeout=1)
-            self.assertEqual([c.args[1] for c in send.call_args_list],
-                             [admin.signal.SIGSTOP, admin.signal.SIGCONT])
+            self.assertEqual(
+                [c.args[1] for c in send.call_args_list],
+                [admin.signal.SIGSTOP, admin.signal.SIGCONT],
+            )
             stop.assert_not_called()
 
     def test_unpacked_runner_can_retry_registration(self):
@@ -360,19 +462,33 @@ class AdminLifecycleTests(unittest.TestCase):
         run = subprocess.run
 
         def as_test_user(argv, **kw):
-            return run(argv[argv.index("bash"):], **kw)
+            return run(argv[argv.index("bash") :], **kw)
 
         def attempt(token):
-            admin.reconcile_slots(self.paths, self.ops, {}, "test-fw", 1,
-                                  token_provider=lambda slots: {slot: token})
+            admin.reconcile_slots(
+                self.paths,
+                self.ops,
+                {},
+                "test-fw",
+                1,
+                token_provider=lambda slots: {slot: token},
+            )
 
-        with (patch.object(ops, "ensure_slot_dirs"),
-              patch.object(self.ops, "unpack_runner", side_effect=ops.unpack_runner),
-              patch.object(admin, "ensure_runner_package", return_value=self.runner_pkg),
-              patch.object(subprocess, "run", side_effect=as_test_user)):
-            with patch.object(self.ops, "register_runner", side_effect=RuntimeError("expired token")):
-                with self.assertRaisesRegex(RuntimeError, "expired token"):
-                    attempt("expired")
+        with (
+            patch.object(ops, "ensure_slot_dirs"),
+            patch.object(self.ops, "unpack_runner", side_effect=ops.unpack_runner),
+            patch.object(admin, "ensure_runner_package", return_value=self.runner_pkg),
+            patch.object(subprocess, "run", side_effect=as_test_user),
+        ):
+            with (
+                patch.object(
+                    self.ops,
+                    "register_runner",
+                    side_effect=RuntimeError("expired token"),
+                ),
+                self.assertRaisesRegex(RuntimeError, "expired token"),
+            ):
+                attempt("expired")
             self.assertFalse(admin._is_registered(self.paths, slot))
             self.runner_pkg.unlink()  # A retry must not re-extract the package.
             attempt("fresh")
@@ -388,7 +504,7 @@ class AdminLifecycleTests(unittest.TestCase):
     def test_key_permissions_during_copy_and_on_failure(self):
         keys = self.paths.keys
         keys.parent.mkdir(parents=True)
-        pins = {part: "dummy" for part in admin.KEY_PARTS}
+        pins = dict.fromkeys(admin.KEY_PARTS, "dummy")
         copy = shutil.copyfileobj
 
         def check(src, dst):
@@ -397,14 +513,21 @@ class AdminLifecycleTests(unittest.TestCase):
             self.assertEqual(next(keys.glob(".stage-*")).stat().st_mode & 0o777, 0o700)
             copy(src, dst)
 
-        with patch.object(admin, "verify_key_fingerprint"), patch.object(shutil, "copyfileobj", check):
+        with (
+            patch.object(admin, "verify_key_fingerprint"),
+            patch.object(shutil, "copyfileobj", check),
+        ):
             admin.install_keys(self.paths, self.keys_dir, pins, os.getgid())
         before = admin.tree_digest(keys)
         self.assertEqual(self.paths.dev_keys.stat().st_mode & 0o777, 0o750)
         self.assertEqual([mode for mode, _ in before.values()], [0o440] * 3)
-        with patch.object(admin, "verify_key_fingerprint", side_effect=ValueError("invalid key")):
-            with self.assertRaisesRegex(ValueError, "invalid key"):
-                admin.install_keys(self.paths, self.keys_dir, pins, os.getgid())
+        with (
+            patch.object(
+                admin, "verify_key_fingerprint", side_effect=ValueError("invalid key")
+            ),
+            self.assertRaisesRegex(ValueError, "invalid key"),
+        ):
+            admin.install_keys(self.paths, self.keys_dir, pins, os.getgid())
         self.assertEqual(before, admin.tree_digest(keys))
 
     def test_deps_only_upgrade_rejection_and_rollback(self):
@@ -415,7 +538,9 @@ class AdminLifecycleTests(unittest.TestCase):
         self._action("actions_upload-artifact", "c" * 40)
 
         def apply():
-            return admin.apply_bundle(p, self.ops, self.bundle, deps_dir=self.deps_dir)["status"]
+            return admin.apply_bundle(p, self.ops, self.bundle, deps_dir=self.deps_dir)[
+                "status"
+            ]
 
         self.ops.fail_doctor_once = True
         with self.assertRaisesRegex(RuntimeError, "Simulated doctor"):
@@ -424,7 +549,9 @@ class AdminLifecycleTests(unittest.TestCase):
         self.assertEqual(apply(), "applied")
         self.assertEqual(apply(), "unchanged")
         self.assertEqual((p.lib / "libicuuc.so.77.1").read_bytes(), b"updated")
-        self.assertTrue((p.actions / "actions_upload-artifact" / ("c" * 40 + ".tar.gz")).exists())
+        self.assertTrue(
+            (p.actions / "actions_upload-artifact" / ("c" * 40 + ".tar.gz")).exists()
+        )
         admin.rollback(p, self.ops)
         self.assertEqual(original, [admin.tree_digest(d) for d in (p.lib, p.actions)])
         with patch.object(self.ops, "drain_and_stop_slot") as stop:
@@ -443,20 +570,34 @@ class AdminLifecycleTests(unittest.TestCase):
         original_start = ops.start_unit
         extra = "omnibci-fw-pool@test-fw-03.service"
         for failing in (admin.SOCKET_UNIT, admin.TIMER_UNIT, extra):
-            def fail(unit, *, enable=False):
+
+            def fail(unit, *, enable=False, target=failing):
                 original_start(unit, enable=enable)
-                if unit == failing and enable:
+                if unit == target and enable:
                     raise RuntimeError("failed after enabling")
 
-            with self.subTest(failing=failing), patch.object(ops, "start_unit", side_effect=fail):
+            with (
+                self.subTest(failing=failing),
+                patch.object(ops, "start_unit", side_effect=fail),
+            ):
                 with self.assertRaisesRegex(RuntimeError, "failed after enabling"):
-                    admin.apply_bundle(p, ops, v2, slots=3, token_provider=lambda slots: dict.fromkeys(slots, "test"))
+                    admin.apply_bundle(
+                        p,
+                        ops,
+                        v2,
+                        slots=3,
+                        token_provider=lambda slots: dict.fromkeys(slots, "test"),
+                    )
                 self.assertEqual((p.app / "VERSION").read_text().strip(), "1.0.0")
                 self.assertEqual(admin.read_pool_toml(p.pool_toml)["slots"], 2)
                 self.assertEqual(ops.unit_state(extra), "inactive")
                 self.assertFalse(ops.unit_enabled(extra))
-                for unit in (admin.SOCKET_UNIT, admin.TIMER_UNIT, "omnibci-fw-pool@test-fw-01.service",
-                             "omnibci-fw-pool@test-fw-02.service"):
+                for unit in (
+                    admin.SOCKET_UNIT,
+                    admin.TIMER_UNIT,
+                    "omnibci-fw-pool@test-fw-01.service",
+                    "omnibci-fw-pool@test-fw-02.service",
+                ):
                     self.assertEqual(ops.unit_state(unit), "active")
                     self.assertTrue(ops.unit_enabled(unit))
 
@@ -469,7 +610,9 @@ class AdminLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Simulated doctor"):
             admin.rollback(self.paths, self.ops)
         self.assertEqual((self.paths.app / "VERSION").read_text().strip(), "1.0.1")
-        self.assertEqual((self.paths.previous / "app/VERSION").read_text().strip(), "1.0.0")
+        self.assertEqual(
+            (self.paths.previous / "app/VERSION").read_text().strip(), "1.0.0"
+        )
         self.assertEqual(admin.status_report(self.paths, self.ops)["running_slots"], 2)
 
     def test_deployment_local_admin_script(self):
@@ -488,7 +631,10 @@ class AdminLifecycleTests(unittest.TestCase):
         subprocess.run(["bash", "-n", script], check=True)
         result = subprocess.run(
             ["./admin", "status", "--json", "--skip-systemd", "--skip-account"],
-            cwd=p.deploy_root, capture_output=True, text=True,
+            cwd=p.deploy_root,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         if os.geteuid() == 0:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -562,7 +708,9 @@ class AdminLifecycleTests(unittest.TestCase):
         path = inst / "bin/Runner.Listener.deps.json"
         path.write_text(json.dumps({"libraries": {"Runner.Listener/2.338.2": {}}}))
         (inst / ".credentials_rsaparams").unlink()
-        with patch.object(subprocess, "run", side_effect=AssertionError("Unexpected subprocess")):
+        with patch.object(
+            subprocess, "run", side_effect=AssertionError("Unexpected subprocess")
+        ):
             ops = admin.SystemOps(p, skip_systemd=True)
             report = admin.status_report(p, ops)
             self.assertEqual(report["configured_slots"], 1)
@@ -583,22 +731,36 @@ class AdminLifecycleTests(unittest.TestCase):
         def download(url, dest, **kwargs):
             dest.write_bytes(blob if dest.name == name else sums)
 
-        with patch.object(admin, "https_download", side_effect=download):
-            with self.assertRaisesRegex(ValueError, "version does not match"):
-                admin._download_and_extract_release("test/repo", tag, self.root)
+        with (
+            patch.object(admin, "https_download", side_effect=download),
+            self.assertRaisesRegex(ValueError, "version does not match"),
+        ):
+            admin._download_and_extract_release("test/repo", tag, self.root)
 
     def test_first_registration_retry_restores_auxiliary_services(self):
         for mock in self._patch_deps_and_keys():
             self.enterContext(mock)
         p, ops = self.paths, self.ops
-        args = dict(images_dir=self.images_dir, keys_dir=self.keys_dir, deps_dir=self.deps_dir,
-                    prefix="test-fw", slots=1, runner_package=self.runner_pkg,
-                    token_provider=lambda slots: dict.fromkeys(slots, "dummy"))
-        with patch.object(ops, "register_runner", side_effect=RuntimeError("expired")):
-            with self.assertRaisesRegex(RuntimeError, "expired"):
-                admin.apply_bundle(p, ops, self.bundle, **args)
+        args = {
+            "images_dir": self.images_dir,
+            "keys_dir": self.keys_dir,
+            "deps_dir": self.deps_dir,
+            "prefix": "test-fw",
+            "slots": 1,
+            "runner_package": self.runner_pkg,
+            "token_provider": lambda slots: dict.fromkeys(slots, "dummy"),
+        }
+        with (
+            patch.object(ops, "register_runner", side_effect=RuntimeError("expired")),
+            self.assertRaisesRegex(RuntimeError, "expired"),
+        ):
+            admin.apply_bundle(p, ops, self.bundle, **args)
         admin.apply_bundle(p, ops, self.bundle, **args)
-        for unit in (admin.TIMER_UNIT, admin.SOCKET_UNIT, "omnibci-fw-pool@test-fw-01.service"):
+        for unit in (
+            admin.TIMER_UNIT,
+            admin.SOCKET_UNIT,
+            "omnibci-fw-pool@test-fw-01.service",
+        ):
             self.assertEqual(ops.unit_state(unit), "active")
             self.assertTrue(ops.unit_enabled(unit))
 
@@ -607,8 +769,16 @@ class AdminLifecycleTests(unittest.TestCase):
             self.enterContext(mock)
         unit = "omnibci-fw-pool@test-fw-01.service"
         self.ops.enable_unit(unit)
-        admin.apply_bundle(self.paths, self.ops, self.bundle, prefix="test-fw", slots=0,
-                           images_dir=self.images_dir, keys_dir=self.keys_dir, deps_dir=self.deps_dir)
+        admin.apply_bundle(
+            self.paths,
+            self.ops,
+            self.bundle,
+            prefix="test-fw",
+            slots=0,
+            images_dir=self.images_dir,
+            keys_dir=self.keys_dir,
+            deps_dir=self.deps_dir,
+        )
         self.assertFalse(self.ops.unit_enabled(unit))
         self.assertFalse(self.ops.registered_calls)
 
@@ -616,16 +786,23 @@ class AdminLifecycleTests(unittest.TestCase):
         wants = self.paths.systemd_dir / "multi-user.target.wants"
         wants.mkdir(parents=True)
         for slot in ("test-fw-02", "other-fw-01", "test-fw-00", "test-fw-wrong"):
-            (wants / f"omnibci-fw-pool@{slot}.service").symlink_to("../omnibci-fw-pool@.service")
+            (wants / f"omnibci-fw-pool@{slot}.service").symlink_to(
+                "../omnibci-fw-pool@.service"
+            )
         ops = admin.SystemOps(self.paths)
         with patch.object(ops, "list_active_units", return_value=[]):
-            self.assertEqual(admin.managed_slots(self.paths, ops, "test-fw"), {"test-fw-02"})
+            self.assertEqual(
+                admin.managed_slots(self.paths, ops, "test-fw"), {"test-fw-02"}
+            )
 
     def test_unit_immediately_failed_is_not_ready(self):
         ops = admin.SystemOps(self.paths)
-        with patch.object(subprocess, "run"), patch.object(ops, "unit_state", return_value="failed"):
-            with self.assertRaisesRegex(RuntimeError, "failed to start"):
-                ops.start_unit("omnibci-fw-pool@test-fw-01.service", enable=True)
+        with (
+            patch.object(subprocess, "run"),
+            patch.object(ops, "unit_state", return_value="failed"),
+            self.assertRaisesRegex(RuntimeError, "failed to start"),
+        ):
+            ops.start_unit("omnibci-fw-pool@test-fw-01.service", enable=True)
 
     def test_failed_atomic_exchange_leaves_installed_tree_in_place(self):
         self._install_two()
@@ -641,9 +818,17 @@ class AdminLifecycleTests(unittest.TestCase):
 
     def test_fresh_install_lists_all_missing_inputs_at_once(self):
         with self.assertRaises(ValueError) as ctx:
-            admin.apply_bundle(self.paths, self.ops, self.bundle, prefix="test-fw", slots=2)
+            admin.apply_bundle(
+                self.paths, self.ops, self.bundle, prefix="test-fw", slots=2
+            )
         msg = str(ctx.exception)
-        for item in ("esp-idf_v6.1.1.sif", "ncs_v3.4.1.sif", "stm32-signing.pem", "lib/", "actions/"):
+        for item in (
+            "esp-idf_v6.1.1.sif",
+            "ncs_v3.4.1.sif",
+            "stm32-signing.pem",
+            "lib/",
+            "actions/",
+        ):
             self.assertIn(item, msg)
 
     def test_full_lifecycle_scaling_upgrade_and_rollback(self):
@@ -651,75 +836,123 @@ class AdminLifecycleTests(unittest.TestCase):
         with p1, p2:
             # Fresh install with 2 slots.
             res = admin.apply_bundle(
-                self.paths, self.ops, self.bundle,
-                images_dir=self.images_dir, keys_dir=self.keys_dir, deps_dir=self.deps_dir,
-                runner_package=self.runner_pkg, prefix="test-fw", slots=2,
+                self.paths,
+                self.ops,
+                self.bundle,
+                images_dir=self.images_dir,
+                keys_dir=self.keys_dir,
+                deps_dir=self.deps_dir,
+                runner_package=self.runner_pkg,
+                prefix="test-fw",
+                slots=2,
                 token_provider=lambda needed: {s: f"tok-{s}" for s in needed},
             )
             self.assertEqual(res["status"], "applied")
             self.assertEqual(self.ops.registered_calls, ["test-fw-01", "test-fw-02"])
             self.assertTrue((self.paths.images / ".metadata.json").is_file())
-            self.assertEqual(admin.read_pool_toml(self.paths.pool_toml), {"prefix": "test-fw", "slots": 2})
+            self.assertEqual(
+                admin.read_pool_toml(self.paths.pool_toml),
+                {"prefix": "test-fw", "slots": 2},
+            )
 
             # Idempotent re-run does nothing.
             re_res = admin.apply_bundle(self.paths, self.ops, self.bundle)
             self.assertEqual(re_res["status"], "unchanged")
 
             # Same-name image replacement refreshes metadata without changing git.
-            old_meta = json.loads(self.paths.metadata.read_text(encoding="utf-8"))["images"]["ncs_v3.4.1.sif"]
+            old_meta = json.loads(self.paths.metadata.read_text(encoding="utf-8"))[
+                "images"
+            ]["ncs_v3.4.1.sif"]
             (self.images_dir / "ncs_v3.4.1.sif").write_bytes(b"image:ncs_v3.4.1.sif:v2")
-            img_res = admin.apply_bundle(self.paths, self.ops, self.bundle, images_dir=self.images_dir)
+            img_res = admin.apply_bundle(
+                self.paths, self.ops, self.bundle, images_dir=self.images_dir
+            )
             self.assertEqual(img_res["status"], "applied")
-            new_meta = json.loads(self.paths.metadata.read_text(encoding="utf-8"))["images"]["ncs_v3.4.1.sif"]
+            new_meta = json.loads(self.paths.metadata.read_text(encoding="utf-8"))[
+                "images"
+            ]["ncs_v3.4.1.sif"]
             self.assertNotEqual(old_meta["sha256"], new_meta["sha256"])
 
             # Scale 2 -> 4 -> 4 -> 1 -> 0 -> upgrade preserves 0 -> scale back to 2.
             deps = admin.load_toml(self.paths.app / "config/dependencies.toml")
-            admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 4, token_provider=lambda needed: {s: f"tok-{s}" for s in needed})
-            self.assertEqual(self.ops.registered_calls, ["test-fw-01", "test-fw-02", "test-fw-03", "test-fw-04"])
+            admin.reconcile_slots(
+                self.paths,
+                self.ops,
+                deps,
+                "test-fw",
+                4,
+                token_provider=lambda needed: {s: f"tok-{s}" for s in needed},
+            )
+            self.assertEqual(
+                self.ops.registered_calls,
+                ["test-fw-01", "test-fw-02", "test-fw-03", "test-fw-04"],
+            )
             admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 4)
             self.assertEqual(len(self.ops.registered_calls), 4)
 
             # Busy slot timeout prevents stopping or updating pool.toml.
             self.ops.fail_drain_slots.add("test-fw-04")
             with self.assertRaises(RuntimeError):
-                admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 1, wait_timeout=1.0)
+                admin.reconcile_slots(
+                    self.paths, self.ops, deps, "test-fw", 1, wait_timeout=1.0
+                )
             self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 4)
             self.ops.fail_drain_slots.clear()
 
             admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 1)
-            self.assertEqual(self.ops.unit_state("omnibci-fw-pool@test-fw-01.service"), "active")
-            self.assertEqual(self.ops.unit_state("omnibci-fw-pool@test-fw-02.service"), "inactive")
-            self.assertTrue((self.paths.instances / "test-fw-04/.credentials").is_file())
+            self.assertEqual(
+                self.ops.unit_state("omnibci-fw-pool@test-fw-01.service"), "active"
+            )
+            self.assertEqual(
+                self.ops.unit_state("omnibci-fw-pool@test-fw-02.service"), "inactive"
+            )
+            self.assertTrue(
+                (self.paths.instances / "test-fw-04/.credentials").is_file()
+            )
 
             admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 0)
             self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 0)
             self.assertEqual(self.ops.unit_state("omnibci-fw-archive.socket"), "active")
-            self.assertEqual(self.ops.unit_state("omnibci-fw-retention.timer"), "active")
+            self.assertEqual(
+                self.ops.unit_state("omnibci-fw-retention.timer"), "active"
+            )
 
             # Cross-version upgrade preserves slots = 0 and failed doctor auto-rolls back.
             bundle_v2 = self._make_bundle("v1.0.1", "b" * 40)
             self.ops.fail_doctor_once = True
             with self.assertRaises(RuntimeError):
                 admin.apply_bundle(self.paths, self.ops, bundle_v2)
-            self.assertEqual((self.paths.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0")
+            self.assertEqual(
+                (self.paths.app / "VERSION").read_text(encoding="utf-8").strip(),
+                "1.0.0",
+            )
             self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 0)
 
             up_res = admin.apply_bundle(self.paths, self.ops, bundle_v2)
             self.assertEqual(up_res["status"], "applied")
-            self.assertEqual((self.paths.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.1")
+            self.assertEqual(
+                (self.paths.app / "VERSION").read_text(encoding="utf-8").strip(),
+                "1.0.1",
+            )
             self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 0)
 
             # Scale back to 2 reuses existing registrations (no new tokens required).
             admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 2)
             self.assertEqual(len(self.ops.registered_calls), 4)
-            self.assertEqual(self.ops.unit_state("omnibci-fw-pool@test-fw-01.service"), "active")
-            self.assertEqual(self.ops.unit_state("omnibci-fw-pool@test-fw-02.service"), "active")
+            self.assertEqual(
+                self.ops.unit_state("omnibci-fw-pool@test-fw-01.service"), "active"
+            )
+            self.assertEqual(
+                self.ops.unit_state("omnibci-fw-pool@test-fw-02.service"), "active"
+            )
 
             # Manual rollback returns to 1.0.0.
             rb = admin.rollback(self.paths, self.ops)
             self.assertEqual(rb["status"], "rolled_back")
-            self.assertEqual((self.paths.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0")
+            self.assertEqual(
+                (self.paths.app / "VERSION").read_text(encoding="utf-8").strip(),
+                "1.0.0",
+            )
 
             # Prefix change is forbidden.
             with self.assertRaises(ValueError):
@@ -734,9 +967,10 @@ class AdminLifecycleTests(unittest.TestCase):
                 admin.release_lock(fd)
 
             # Missing registration token fails cleanly without modifying existing slots.
-            with patch("sys.stdin", io.StringIO("")):
-                with self.assertRaises(ValueError):
-                    admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 5, token_stdin=True)
+            with patch("sys.stdin", io.StringIO("")), self.assertRaises(ValueError):
+                admin.reconcile_slots(
+                    self.paths, self.ops, deps, "test-fw", 5, token_stdin=True
+                )
             self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 2)
 
     def test_key_rotation_permission_repair_and_rollback(self):
@@ -748,7 +982,9 @@ class AdminLifecycleTests(unittest.TestCase):
             # Drifted key permissions are repaired when --keys is passed.
             stm32_key = p.dev_keys / "stm32-signing.pem"
             stm32_key.chmod(0o644)
-            repaired = admin.apply_bundle(p, self.ops, self.bundle, keys_dir=self.keys_dir)
+            repaired = admin.apply_bundle(
+                p, self.ops, self.bundle, keys_dir=self.keys_dir
+            )
             self.assertEqual(repaired["status"], "applied")
             self.assertEqual(stm32_key.stat().st_mode & 0o777, 0o440)
 
@@ -756,7 +992,9 @@ class AdminLifecycleTests(unittest.TestCase):
             new_keys = self.root / "in-keys-v2"
             new_keys.mkdir()
             for part in admin.KEY_PARTS:
-                (new_keys / f"{part}-signing.pem").write_bytes(f"key:{part}:v2".encode())
+                (new_keys / f"{part}-signing.pem").write_bytes(
+                    f"key:{part}:v2".encode()
+                )
             bundle_v2 = self._make_bundle("v1.0.1", "c" * 40)
             self.ops.fail_doctor_once = True
             with self.assertRaises(RuntimeError):
@@ -766,11 +1004,17 @@ class AdminLifecycleTests(unittest.TestCase):
             # Successful rotation installs new keys with 0440 and manual rollback restores old keys.
             rotated = admin.apply_bundle(p, self.ops, bundle_v2, keys_dir=new_keys)
             self.assertEqual(rotated["status"], "applied")
-            self.assertEqual((p.dev_keys / "stm32-signing.pem").read_bytes(), b"key:stm32:v2")
-            self.assertEqual((p.dev_keys / "stm32-signing.pem").stat().st_mode & 0o777, 0o440)
+            self.assertEqual(
+                (p.dev_keys / "stm32-signing.pem").read_bytes(), b"key:stm32:v2"
+            )
+            self.assertEqual(
+                (p.dev_keys / "stm32-signing.pem").stat().st_mode & 0o777, 0o440
+            )
             self.assertTrue((p.previous / "keys/stm32-signing.pem").is_file())
             self.assertEqual((p.previous / "keys").stat().st_mode & 0o777, 0o700)
-            self.assertEqual((p.previous / "keys/stm32-signing.pem").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(
+                (p.previous / "keys/stm32-signing.pem").stat().st_mode & 0o777, 0o600
+            )
 
             rb = admin.rollback(p, self.ops)
             self.assertEqual(rb["status"], "rolled_back")

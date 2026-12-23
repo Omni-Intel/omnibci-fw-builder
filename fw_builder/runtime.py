@@ -42,24 +42,55 @@ def command(job, name, argv, scratch, secrets=False, verify=False, ident=None):
             raise ValueError("Linked workspace")
         folder.mkdir(parents=True, exist_ok=True)
     args = [
-        "apptainer", "run", "--userns", "--net", "--network", "none", "--containall",
-        "--cleanenv", "--no-eval", "--no-mount", "hostfs,bind-paths",
-        "--workdir", str(scratch / "session"), "--pwd", "/src",
+        "apptainer",
+        "run",
+        "--userns",
+        "--net",
+        "--network",
+        "none",
+        "--containall",
+        "--cleanenv",
+        "--no-eval",
+        "--no-mount",
+        "hostfs,bind-paths",
+        "--workdir",
+        str(scratch / "session"),
+        "--pwd",
+        "/src",
     ]
     for source, target, readonly in mounts:
-        if source.resolve(strict=True) != source or any(c in str(source) + target for c in ":,\n"):
+        if source.resolve(strict=True) != source or any(
+            c in str(source) + target for c in ":,\n"
+        ):
             raise ValueError("Invalid bind path")
         args.extend(["--bind", f"{source}:{target}" + (":ro" if readonly else "")])
-    variables = dict(
-        SOURCE_DIR="/src", BUILD_DIR="/build", OUTPUT_DIR="/out", CACHE_DIR="/ccache",
-        JOBS=cfg["jobs"], ENV=name, COMMIT=job.commit, REPOSITORY=job.project.repository,
-        RUN_ID=job.run.split("-")[0], RUN_ATTEMPT=job.run.split("-")[1],
-        RUNNER=job.slot, REVISION=revision(), IMAGE_SHA256=ident["sha256"],
-    )
+    variables = {
+        "SOURCE_DIR": "/src",
+        "BUILD_DIR": "/build",
+        "OUTPUT_DIR": "/out",
+        "CACHE_DIR": "/ccache",
+        "JOBS": cfg["jobs"],
+        "ENV": name,
+        "COMMIT": job.commit,
+        "REPOSITORY": job.project.repository,
+        "RUN_ID": job.run.split("-")[0],
+        "RUN_ATTEMPT": job.run.split("-")[1],
+        "RUNNER": job.slot,
+        "REVISION": revision(),
+        "IMAGE_SHA256": ident["sha256"],
+    }
     for key, value in variables.items():
         args.extend(["--env", f"FW_BUILDER_{key}={value}"])
-    args.extend(["--env", "CCACHE_DIR=/ccache", "--env", "CCACHE_NOHARDLINK=1",
-                 "--env", "CCACHE_MAXSIZE=" + cfg.get("cache_max_size", "1G")])
+    args.extend(
+        [
+            "--env",
+            "CCACHE_DIR=/ccache",
+            "--env",
+            "CCACHE_NOHARDLINK=1",
+            "--env",
+            "CCACHE_MAXSIZE=" + cfg.get("cache_max_size", "1G"),
+        ]
+    )
     return [*args, str(image), *argv]
 
 
@@ -69,7 +100,9 @@ def _load_pins(path: Path) -> dict:
     if path.is_symlink() or not path.is_file():
         raise ValueError("Invalid job image pin file")
     data = json.loads(path.read_bytes())
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or any(
+        not isinstance(pin, dict) for pin in data.values()
+    ):
         raise ValueError("Invalid job image pin file")
     return data
 
@@ -108,16 +141,26 @@ def execute(job, name, argv, *, secrets=False, verify=False):
     job.report.unlink(missing_ok=True)
     before = inventory(job.dist) if verify else None
     persistent_cache = job.cache / name if cfg["cache"] and not verify else None
-    with cache_lease(persistent_cache), tempfile.TemporaryDirectory(dir=job.path) as tmp:
+    with (
+        cache_lease(persistent_cache),
+        tempfile.TemporaryDirectory(dir=job.path) as tmp,
+    ):
         scratch = Path(tmp)
         args = command(job, name, argv, scratch, secrets, verify, ident=ident)
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(scratch / "home")}
+        env = {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "HOME": str(scratch / "home"),
+        }
         # Never expose secret-bearing output. Suppress Actions commands in compiler text.
         marker = os.urandom(16).hex()
         print(f"::stop-commands::{marker}", flush=True)
         try:
             with subprocess.Popen(
-                args, cwd=tmp, env=env, start_new_session=True,
+                args,
+                cwd=tmp,
+                env=env,
+                start_new_session=True,
                 stdout=subprocess.DEVNULL if secrets else None,
                 stderr=subprocess.STDOUT,
             ) as proc:
@@ -136,5 +179,8 @@ def execute(job, name, argv, *, secrets=False, verify=False):
     if verify:
         if before != inventory(job.dist):
             raise ValueError("Output changed during verification")
-        job.report.write_text(json.dumps({"environment": name, "image": ident, "files": before}), encoding="utf-8")
+        job.report.write_text(
+            json.dumps({"environment": name, "image": ident, "files": before}),
+            encoding="utf-8",
+        )
     return 0

@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = ROOT / "config" if (ROOT / "config/access.toml").is_file() else Path(sys.prefix) / "etc/fw-builder"
+CONFIG = (
+    ROOT / "config"
+    if (ROOT / "config/access.toml").is_file()
+    else Path(sys.prefix) / "etc/fw-builder"
+)
 DEPLOY_ROOT = Path("/opt/omnibci-fw-builder")
 RUNTIME_ROOT = DEPLOY_ROOT / "runtime"
 CACHE_ROOT = DEPLOY_ROOT / "cache"
@@ -29,7 +33,9 @@ def load(name):
         return tomllib.load(stream)
 
 
-def _check_root_file(path: Path, *, exact_mode: int | None = None, description: str = "file") -> os.stat_result:
+def _check_root_file(
+    path: Path, *, exact_mode: int | None = None, description: str = "file"
+) -> os.stat_result:
     if path.is_symlink() or path.resolve(strict=True) != path:
         raise ValueError(f"Linked {description}: {path}")
     info = path.lstat()
@@ -41,7 +47,9 @@ def _check_root_file(path: Path, *, exact_mode: int | None = None, description: 
             raise ValueError(f"Unexpected owner on {description}: {path}")
         if exact_mode is not None:
             if mode != exact_mode:
-                raise ValueError(f"Unexpected permissions {oct(mode)} on {description}: {path}")
+                raise ValueError(
+                    f"Unexpected permissions {oct(mode)} on {description}: {path}"
+                )
         elif mode & 0o022:
             raise ValueError(f"Writable {description}: {path}")
     return info
@@ -73,7 +81,13 @@ class Project:
 ENVIRONMENTS = load("environments")["environments"]
 RESOURCES = load("resources")["resources"]
 PROJECTS = {
-    key: Project(key, item["name"], item["id"], tuple(item["environments"]), tuple(item["resources"]))
+    key: Project(
+        key,
+        item["name"],
+        item["id"],
+        tuple(item["environments"]),
+        tuple(item["resources"]),
+    )
     for key, item in _load_access().items()
 }
 
@@ -118,19 +132,29 @@ def image_identity(image: Path, metadata_path: Path | None = None) -> dict:
     if image.parent.resolve(strict=True) != image.parent:
         raise ValueError(f"Linked image directory: {image.parent}")
     info = _check_root_file(image, exact_mode=0o444, description="image")
-    meta_file = metadata_path if metadata_path is not None else (image.parent / ".metadata.json")
+    meta_file = (
+        metadata_path
+        if metadata_path is not None
+        else (image.parent / ".metadata.json")
+    )
     _check_root_file(meta_file, description="image metadata")
     raw = json.loads(meta_file.read_bytes())
     entries = raw.get("images")
     if not isinstance(entries, dict) or image.name not in entries:
         raise ValueError(f"Missing image metadata for {image.name}")
     entry = entries[image.name]
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or "sha256" not in entry:
         raise ValueError(f"Invalid image metadata for {image.name}")
-    digest = entry.get("sha256")
+    digest = entry["sha256"]
     if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
         raise ValueError(f"Invalid image digest for {image.name}")
-    actual = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    actual = (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
     recorded = tuple(entry.get(field) for field in META_FIELDS)
     if any(type(v) is not int for v in recorded) or recorded != actual:
         raise ValueError(f"Stale image metadata for {image.name}")

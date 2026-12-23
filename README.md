@@ -38,7 +38,17 @@ steps:
 
 ## 开发
 
-使用 Linux、Python 3.12+ 和标准库。运行 `python3 -B -m unittest discover -s tests`。环境定义、访问策略、资源和依赖分别位于 [environments.toml](config/environments.toml)、[access.toml](config/access.toml)、[resources.toml](config/resources.toml) 和 [dependencies.toml](config/dependencies.toml)。生产节点从 GitHub Release 下载纯文本部署包并验签安装。
+使用 Linux 和 Python 3.12+。Ruff 只用于开发和 CI。请在虚拟环境中从仓库根目录运行以下检查。
+
+```bash
+python3 -m pip install ruff==0.16.10
+ruff check .
+ruff format --check .
+python3 -B -m unittest discover -s .github/scripts
+python3 -B -m unittest discover -s tests
+```
+
+环境定义、访问策略、资源和依赖分别位于 [environments.toml](config/environments.toml)、[access.toml](config/access.toml)、[resources.toml](config/resources.toml) 和 [dependencies.toml](config/dependencies.toml)。生产节点从 GitHub Release 下载纯文本部署包并验签安装。
 
 ## 交叉编译
 

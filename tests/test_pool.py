@@ -18,8 +18,12 @@ class PoolTests(unittest.TestCase):
     def test_allowlist_and_context_must_agree(self):
         event = self.root / "event.json"
         for project in PROJECTS.values():
-            repo = dict(private=True, full_name=project.repository, id=project.repository_id)
-            event.write_text(json.dumps(dict(repository=repo)), encoding="utf-8")
+            repo = {
+                "private": True,
+                "full_name": project.repository,
+                "id": project.repository_id,
+            }
+            event.write_text(json.dumps({"repository": repo}), encoding="utf-8")
             with patch.dict(
                 os.environ,
                 GITHUB_EVENT_PATH=str(event),
@@ -32,13 +36,19 @@ class PoolTests(unittest.TestCase):
                     job_project()
 
     def test_slot_validation_uses_pool_config_prefix(self):
-        with patch("fw_builder.security.pool_config", return_value={"prefix": "alpha-fw", "slots": 2}):
+        with patch(
+            "fw_builder.security.pool_config",
+            return_value={"prefix": "alpha-fw", "slots": 2},
+        ):
             with patch.dict(os.environ, FW_BUILDER_SLOT="alpha-fw-01"):
                 self.assertEqual(slot(), "alpha-fw-01")
             with patch.dict(os.environ, FW_BUILDER_SLOT="alpha-fw-99"):
                 self.assertEqual(slot(), "alpha-fw-99")
             for bad in ("alpha-fw-00", "alpha-fw-100", "tr-fw-01", "../projects"):
-                with patch.dict(os.environ, FW_BUILDER_SLOT=bad), self.assertRaises(ValueError):
+                with (
+                    patch.dict(os.environ, FW_BUILDER_SLOT=bad),
+                    self.assertRaises(ValueError),
+                ):
                     slot()
 
     def test_clean_workspace_preserves_runner_diag_and_sibling(self):

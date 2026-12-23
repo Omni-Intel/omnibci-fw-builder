@@ -11,8 +11,11 @@ from .config import PROJECTS, RUNTIME_ROOT, Project, pool_config
 
 def allowed_event(project: Project, event: str, payload: dict) -> bool:
     repo = payload["repository"]
-    if (repo["private"] is not True or repo["full_name"] != project.repository
-            or repo["id"] != project.repository_id):
+    if (
+        repo["private"] is not True
+        or repo["full_name"] != project.repository
+        or repo["id"] != project.repository_id
+    ):
         return False
     if event == "pull_request":
         head = payload["pull_request"]["head"]["repo"]
@@ -21,10 +24,13 @@ def allowed_event(project: Project, event: str, payload: dict) -> bool:
 
 
 def job_project() -> Project:
-    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    payload = json.loads(
+        Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8")
+    )
     for project in PROJECTS.values():
-        if (os.environ["GITHUB_REPOSITORY"] == project.repository
-                and allowed_event(project, os.environ["GITHUB_EVENT_NAME"], payload)):
+        if os.environ["GITHUB_REPOSITORY"] == project.repository and allowed_event(
+            project, os.environ["GITHUB_EVENT_NAME"], payload
+        ):
             return project
     raise ValueError("Untrusted firmware job")
 

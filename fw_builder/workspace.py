@@ -15,9 +15,13 @@ class Job:
         self.slot = slot()
         self.commit = os.environ["GITHUB_SHA"]
         self.run = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
-        if not re.fullmatch("[0-9a-f]{40}", self.commit) or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", self.run):
+        if not re.fullmatch("[0-9a-f]{40}", self.commit) or not re.fullmatch(
+            "[1-9][0-9]*-[1-9][0-9]*", self.run
+        ):
             raise ValueError("Invalid job identity")
-        self.path = RUNTIME_ROOT / self.slot / "jobs" / label(self.project.name) / self.run
+        self.path = (
+            RUNTIME_ROOT / self.slot / "jobs" / label(self.project.name) / self.run
+        )
         self.src = self.path / "src"
         self.dist = self.path / "out"
         self.report = self.path / "verified.json"

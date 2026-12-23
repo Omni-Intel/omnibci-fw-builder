@@ -1,6 +1,8 @@
 #!/bin/bash
 # Shared by CI and Release so a tag can cover the branch checks.
 set -euo pipefail
+ruff check .
+ruff format --check .
 python3 -B -m unittest discover -s .github/scripts -v
 python3 -B -m unittest discover -s tests -v
 for script in deploy/apply.sh deploy/hooks/*.sh; do

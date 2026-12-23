@@ -47,8 +47,13 @@ def inspect_run(path: Path, project: Project, group: str, now: datetime) -> Buil
     if not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path:
         raise ValueError("Unexpected run directory")
     data = read_info(path)
-    if (data["project"] != project.name or data["repository"] != project.repository
-            or data["name"] != group or data["commit"] != path.parent.name or data["run"] != path.name):
+    if (
+        data["project"] != project.name
+        or data["repository"] != project.repository
+        or data["name"] != group
+        or data["commit"] != path.parent.name
+        or data["run"] != path.name
+    ):
         raise ValueError("Unexpected archive identity")
     raw = (path / "build-info.json").read_bytes()
     created = datetime.fromisoformat(data["created_utc"])
@@ -57,7 +62,14 @@ def inspect_run(path: Path, project: Project, group: str, now: datetime) -> Buil
     ref = data["ref"]
     if not isinstance(ref, str):
         raise TypeError("Invalid ref")
-    return Build(path, created, ref, lifetime(ref), (info.st_dev, info.st_ino), hashlib.sha256(raw).digest())
+    return Build(
+        path,
+        created,
+        ref,
+        lifetime(ref),
+        (info.st_dev, info.st_ino),
+        hashlib.sha256(raw).digest(),
+    )
 
 
 def verified_files(build: Build) -> set[str]:
@@ -81,9 +93,14 @@ def remove_run(build: Build, files: set[str]) -> None:
     path = build.path
     with directory(path.parent) as commit, directory(path.name, commit) as run:
         info = os.fstat(run)
-        if (info.st_dev, info.st_ino) != build.identity or set(os.listdir(run)) != {"dist", "build-info.json"}:
+        if (info.st_dev, info.st_ino) != build.identity or set(os.listdir(run)) != {
+            "dist",
+            "build-info.json",
+        }:
             raise RuntimeError("Run changed during pruning")
-        fd = os.open("build-info.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=run)
+        fd = os.open(
+            "build-info.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=run
+        )
         with os.fdopen(fd, "rb") as stream:
             digest = hashlib.sha256(stream.read(65537)).digest()
         with directory("dist", run) as dist:
@@ -97,7 +114,9 @@ def remove_run(build: Build, files: set[str]) -> None:
     # A build may already be using the same commit directory for a new run.
 
 
-def prune_group(root: Path, project: Project, group: str, now: datetime, apply: bool) -> int:
+def prune_group(
+    root: Path, project: Project, group: str, now: datetime, apply: bool
+) -> int:
     import fcntl
 
     folder = root / project.name / "archive" / group
@@ -110,7 +129,9 @@ def prune_group(root: Path, project: Project, group: str, now: datetime, apply: 
     with directory(folder) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for commit in folder.iterdir():
-            if not re.fullmatch("[0-9a-f]{40}", commit.name) or not stat.S_ISDIR(commit.lstat().st_mode):
+            if not re.fullmatch("[0-9a-f]{40}", commit.name) or not stat.S_ISDIR(
+                commit.lstat().st_mode
+            ):
                 skipped += 1
                 continue
             for path in commit.iterdir():
@@ -124,7 +145,9 @@ def prune_group(root: Path, project: Project, group: str, now: datetime, apply: 
                     skipped += 1
 
         for build in sorted(builds, key=Build.order, reverse=True):
-            if protected >= MIN_BUILDS and (build.ttl is None or now - build.created < build.ttl):
+            if protected >= MIN_BUILDS and (
+                build.ttl is None or now - build.created < build.ttl
+            ):
                 continue
             try:
                 # Validate the ten newest usable builds and every deletion candidate.
@@ -143,7 +166,9 @@ def prune_group(root: Path, project: Project, group: str, now: datetime, apply: 
                 remove_run(build, files)
                 removed += 1
             action = "Removed" if apply else "Would remove"
-            print(f"{action} {build.path.relative_to(root)} {build.ref!r} {build.created.isoformat()}")
+            print(
+                f"{action} {build.path.relative_to(root)} {build.ref!r} {build.created.isoformat()}"
+            )
 
     print(
         f"{project.name}/{group} protected={protected} expired={expired} removed={removed} skipped={skipped}"
@@ -153,12 +178,18 @@ def prune_group(root: Path, project: Project, group: str, now: datetime, apply: 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--apply", action="store_true", help="remove expired builds after verification")
+    parser.add_argument(
+        "--apply", action="store_true", help="remove expired builds after verification"
+    )
     args = parser.parse_args()
     now = datetime.now(UTC)
     env_root = os.getenv("FW_BUILDER_ARCHIVES")
     root = Path(env_root).expanduser() if env_root else PROJECTS_ROOT
-    print("Applying archive retention" if args.apply else "Preview only. No files will be removed.")
+    print(
+        "Applying archive retention"
+        if args.apply
+        else "Preview only. No files will be removed."
+    )
     for project in PROJECTS.values():
         parent = root / project.name / "archive"
         if parent.exists():

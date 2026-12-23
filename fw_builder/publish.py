@@ -10,7 +10,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .archive import LIMIT, check_entries, verify
-from .config import PROJECTS, PROJECTS_ROOT, environment, image_identity, label, revision
+from .config import (
+    PROJECTS,
+    PROJECTS_ROOT,
+    environment,
+    image_identity,
+    label,
+    revision,
+)
 
 SOCKET = "/run/fw-builder.sock"
 RUNNER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,20}-(?:0[1-9]|[1-9][0-9])")
@@ -27,7 +34,9 @@ def publish(dist, data):
         client.shutdown(socket.SHUT_WR)
         with client.makefile("rb") as reply:
             if reply.readline(16) != b"OK\n":
-                raise RuntimeError("Archive rejected the build. Check the service journal.")
+                raise RuntimeError(
+                    "Archive rejected the build. Check the service journal."
+                )
 
 
 def receive(stream, root):
@@ -48,7 +57,9 @@ def receive(stream, root):
         or not RUNNER_NAME_RE.fullmatch(data["runner"])
         or not re.fullmatch("[0-9a-f]{40}", commit)
         or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", run)
-        or not re.fullmatch(r"refs/(heads/\S+|tags/\S+|pull/[0-9]+/(head|merge))", data["ref"])
+        or not re.fullmatch(
+            r"refs/(heads/\S+|tags/\S+|pull/[0-9]+/(head|merge))", data["ref"]
+        )
     ):
         raise ValueError("Invalid archive identity")
     check_entries(data["files"])
@@ -71,7 +82,9 @@ def receive(stream, root):
         if image_identity(image) != current:
             raise ValueError("Image changed during archive; retry the build")
         data["created_utc"] = datetime.now(UTC).isoformat()
-        (path / "build-info.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+        (path / "build-info.json").write_text(
+            json.dumps(data, indent=2), encoding="utf-8"
+        )
         verify(path)
         path.rename(base / run)
 

@@ -1,5 +1,4 @@
 import hashlib
-import io
 import json
 import os
 import tarfile
@@ -84,7 +83,11 @@ class ConfigDoctorTests(unittest.TestCase):
             self.assertEqual(pool_config(cfg), {"prefix": "node-fw", "slots": 2})
             cfg.write_text('prefix = "node-fw"\nslots = 0\n', encoding="utf-8")
             self.assertEqual(pool_config(cfg), {"prefix": "node-fw", "slots": 0})
-            for bad in ('prefix = "Bad_Prefix"\nslots = 1\n', 'prefix = "node-fw"\nslots = 100\n', 'prefix = "node-fw"\nslots = -1\n'):
+            for bad in (
+                'prefix = "Bad_Prefix"\nslots = 1\n',
+                'prefix = "node-fw"\nslots = 100\n',
+                'prefix = "node-fw"\nslots = -1\n',
+            ):
                 cfg.write_text(bad, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     pool_config(cfg)
@@ -94,7 +97,9 @@ class ConfigDoctorTests(unittest.TestCase):
 
     def test_verify_trust_file_format(self):
         trust = self.root / "development.toml"
-        valid = "\n".join(f'{k} = "{"a" * 64}"' for k in ("stm32", "e73", "dongle")) + "\n"
+        valid = (
+            "\n".join(f'{k} = "{"a" * 64}"' for k in ("stm32", "e73", "dongle")) + "\n"
+        )
         trust.write_text(valid, encoding="utf-8")
         if os.name != "posix" or os.geteuid() == 0:
             pins = _verify_trust_file(trust)
@@ -118,12 +123,18 @@ class ConfigDoctorTests(unittest.TestCase):
         archive_path, sums_path = build_release(repo, out, "v1.0.0", commit)
         self.assertTrue(archive_path.is_file())
         expected_hash = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-        self.assertEqual(sums_path.read_text(encoding="ascii").strip(), f"{expected_hash}  {archive_path.name}")
+        self.assertEqual(
+            sums_path.read_text(encoding="ascii").strip(),
+            f"{expected_hash}  {archive_path.name}",
+        )
         with tarfile.open(archive_path, mode="r:gz") as tar:
             names = {m.name: m for m in tar.getmembers()}
             stem = "omnibci-fw-builder-v1.0.0"
             self.assertEqual(tar.extractfile(f"{stem}/VERSION").read(), b"1.0.0\n")
-            self.assertEqual(tar.extractfile(f"{stem}/REVISION").read(), f"{commit}\n".encode("ascii"))
+            self.assertEqual(
+                tar.extractfile(f"{stem}/REVISION").read(),
+                f"{commit}\n".encode("ascii"),
+            )
             self.assertEqual(names[f"{stem}/fw-builder"].mode & 0o777, 0o755)
             self.assertEqual(names[f"{stem}/deploy/apply.sh"].mode & 0o777, 0o755)
             self.assertEqual(names[f"{stem}/deploy/hooks/guard.sh"].mode & 0o777, 0o755)

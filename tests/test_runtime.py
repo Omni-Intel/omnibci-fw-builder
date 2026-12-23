@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fw_builder.archive import inventory, metadata
+from fw_builder.archive import metadata
 from fw_builder.config import PROJECTS, environment, label
 from fw_builder.runtime import command, execute
 from fw_builder.security import allowed_event
@@ -18,9 +18,15 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         path = Path(temp.name).resolve()
         self.job = SimpleNamespace(
-            path=path, src=path / "source", dist=path / "out", cache=path / "cache",
-            project=PROJECTS["stm32"], run="3-1", commit="a" * 40,
-            slot="tr-fw-02", report=path / "verified.json",
+            path=path,
+            src=path / "source",
+            dist=path / "out",
+            cache=path / "cache",
+            project=PROJECTS["stm32"],
+            run="3-1",
+            commit="a" * 40,
+            slot="tr-fw-02",
+            report=path / "verified.json",
         )
         self.job.src.mkdir()
         self.job.dist.mkdir()
@@ -45,18 +51,20 @@ class RuntimeTests(unittest.TestCase):
         }.items():
             project = PROJECTS[key]
             self.assertEqual(project.environments, allowed)
-            expected_resources = ("development-keys", "development-trust") if key == "stm32" else ()
+            expected_resources = (
+                ("development-keys", "development-trust") if key == "stm32" else ()
+            )
             self.assertEqual(project.resources, expected_resources)
             for name in allowed:
                 self.assertFalse(environment(project, name)[0]["network"])
 
     def test_authorization(self):
         p = self.job.project
-        repo = dict(private=True, full_name=p.repository, id=p.repository_id)
+        repo = {"private": True, "full_name": p.repository, "id": p.repository_id}
         for event in ("push", "workflow_dispatch"):
-            self.assertTrue(allowed_event(p, event, dict(repository=repo)))
-        for head in (None, dict(id=1), repo):
-            data = dict(repository=repo, pull_request=dict(head=dict(repo=head)))
+            self.assertTrue(allowed_event(p, event, {"repository": repo}))
+        for head in (None, {"id": 1}, repo):
+            data = {"repository": repo, "pull_request": {"head": {"repo": head}}}
             self.assertEqual(allowed_event(p, "pull_request", data), head == repo)
         self.assertFalse(allowed_event(p, "pull_request_target", data))
         with self.assertRaises(ValueError):
@@ -69,15 +77,33 @@ class RuntimeTests(unittest.TestCase):
     def test_only_admin_mounts_and_literal_argv(self):
         job = self.job
         cfg = {"cache": True, "jobs": 4, "probe": ["true"]}
-        resource = dict(source=str(job.src), target="/keys", readonly=True, secret=True)
+        resource = {
+            "source": str(job.src),
+            "target": "/keys",
+            "readonly": True,
+            "secret": True,
+        }
         args = ["other-script", "--bind", "/tmp:/host", "$(echo hello)"]
         with (
-            patch("fw_builder.runtime.environment", return_value=(cfg, Path("/bin/sh").resolve())),
-            patch("fw_builder.runtime.RESOURCES", {k: resource for k in job.project.resources}),
+            patch(
+                "fw_builder.runtime.environment",
+                return_value=(cfg, Path("/bin/sh").resolve()),
+            ),
+            patch(
+                "fw_builder.runtime.RESOURCES",
+                dict.fromkeys(job.project.resources, resource),
+            ),
             patch("fw_builder.runtime.image_identity", return_value=self.ident),
         ):
             for verify, secrets in ((True, False), (False, True), (False, False)):
-                argv = command(job, self.name, args, job.path / str(verify) / str(secrets), secrets, verify)
+                argv = command(
+                    job,
+                    self.name,
+                    args,
+                    job.path / str(verify) / str(secrets),
+                    secrets,
+                    verify,
+                )
                 self.assertEqual(argv[-4:], args)
                 self.assertEqual(argv[argv.index("--network") + 1], "none")
                 self.assertIn(f"FW_BUILDER_IMAGE_SHA256={self.ident['sha256']}", argv)
@@ -102,14 +128,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(report["image"], self.ident)
 
         # Archive metadata fails if image changed after verify.
-        with patch("fw_builder.archive.image_identity", return_value=changed):
-            with self.assertRaises(ValueError):
-                metadata(job, "release")
+        with (
+            patch("fw_builder.archive.image_identity", return_value=changed),
+            self.assertRaises(ValueError),
+        ):
+            metadata(job, "release")
 
         # Execute fails if image changed between calls in the same job.
-        with patch("fw_builder.runtime.image_identity", return_value=changed):
-            with self.assertRaises(ValueError):
-                execute(job, self.name, ["test"])
+        with (
+            patch("fw_builder.runtime.image_identity", return_value=changed),
+            self.assertRaises(ValueError),
+        ):
+            execute(job, self.name, ["test"])
 
         # Non-zero exit invalidates verified report.
         with (

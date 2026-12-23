@@ -15,7 +15,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Validate tag, source, services and extracted release
+      - name: Install Ruff
+        run: python3 -m pip install ruff==0.16.10
+      - name: Check Ruff, tag, source, services and extracted release
         run: bash .github/scripts/validate.sh "$GITHUB_REF_NAME" dist
       - name: Publish GitHub Release
         env:

@@ -56,7 +56,6 @@ SERVICE_USER = "github-runner"
 class Paths:
     deploy_root: Path = Path("/opt/omnibci-fw-builder")
     systemd_dir: Path = Path("/etc/systemd/system")
-    bin_dir: Path = Path("/usr/local/bin")
 
     @property
     def runtime_root(self) -> Path:
@@ -123,8 +122,8 @@ class Paths:
         return self.deploy_root / ".deploy.lock"
 
     @property
-    def admin_bin(self) -> Path:
-        return self.bin_dir / "fw-builder-admin"
+    def admin_script(self) -> Path:
+        return self.deploy_root / "admin"
 
 
 def load_toml(path: Path) -> dict:
@@ -1174,29 +1173,39 @@ def _is_registered(paths: Paths, slot: str) -> bool:
                for name in (".runner", ".credentials", ".credentials_rsaparams", ".path", "runsvc.sh"))
 
 
-def _wrapper_content(paths: Paths) -> str:
-    return (
-        "#!/bin/bash\n"
-        "set -euo pipefail\n"
-        '[[ $EUID == 0 ]] || { echo "Run as root" >&2; exit 1; }\n'
-        f'exec /usr/bin/python3 -IB "{paths.app / "deploy/admin.py"}" "$@"\n'
-    )
+ADMIN_WRAPPER = """#!/bin/bash
+set -euo pipefail
+[[ $EUID == 0 ]] || { echo "Run as root" >&2; exit 1; }
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+exec /usr/bin/python3 -IB "$ROOT/app/deploy/admin.py" --deploy-root "$ROOT" "$@"
+"""
 
 
-def _install_admin_wrapper(paths: Paths) -> None:
-    paths.bin_dir.mkdir(parents=True, exist_ok=True)
-    target = paths.admin_bin
-    if target.is_symlink():
-        raise ValueError(f"Refusing symlink admin wrapper: {target}")
-    content = _wrapper_content(paths)
-    fd, tmp_name = tempfile.mkstemp(prefix=".admin-", dir=paths.bin_dir)
+def _check_admin_target(paths: Paths) -> None:
+    target = paths.admin_script
+    ensure_no_symlink(target)
+    if target.exists() and not target.is_file():
+        raise ValueError(f"Expected a regular admin script: {target}")
+
+
+def _ensure_admin_wrapper(paths: Paths) -> bool:
+    _check_admin_target(paths)
+    target = paths.admin_script
+    if target.exists():
+        info = target.lstat()
+        if (stat.S_IMODE(info.st_mode) == 0o755
+                and (os.geteuid() != 0 or (info.st_uid, info.st_gid) == (0, 0))
+                and target.read_bytes() == ADMIN_WRAPPER.encode()):
+            return False
+    fd, tmp_name = tempfile.mkstemp(prefix=".admin-", dir=paths.deploy_root)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(content)
+            stream.write(ADMIN_WRAPPER)
         os.chmod(tmp_name, 0o755)
         if os.name == "posix" and os.geteuid() == 0:
             os.chown(tmp_name, 0, 0)
         os.replace(tmp_name, target)
+        return True
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
@@ -1382,7 +1391,7 @@ def _restore_previous(paths: Paths, sysops: SystemOps, saved_dir: Path) -> None:
                 staged = Path(tmp) / name
                 shutil.copytree(saved_dir / name, staged, symlinks=True)
                 swap_directory(staged, paths.deploy_root / name)
-    _install_admin_wrapper(paths)
+    _ensure_admin_wrapper(paths)
     # A cache prune under the newer release may have removed directories
     # required by the restored policy. Recreate them before doctor and startup.
     envs = load_toml(paths.app / "config/environments.toml")["environments"]
@@ -1583,12 +1592,7 @@ def apply_bundle(
         if not replace_files:
             sysops.ensure_account(access, envs)
             sysops.run_doctor()
-            repaired = False
-            wrapper = paths.admin_bin
-            if (wrapper.is_symlink() or not wrapper.is_file() or stat.S_IMODE(wrapper.stat().st_mode) != 0o755
-                    or wrapper.read_bytes() != _wrapper_content(paths).encode()):
-                _install_admin_wrapper(paths)
-                repaired = True
+            repaired = _ensure_admin_wrapper(paths)
             repaired = ensure_aux_services(sysops) or repaired
             known = managed_slots(paths, sysops, eff_prefix)
             if not need_reg and existing_pool["slots"] == eff_slots and all(
@@ -1614,7 +1618,7 @@ def apply_bundle(
             if images_changed:
                 install_images(paths, envs, images_dir, previous / "images")
             swap_directory(stage / "app", paths.app)
-            _install_admin_wrapper(paths)
+            _ensure_admin_wrapper(paths)
             paths.systemd_dir.mkdir(parents=True, exist_ok=True)
             for name in UNIT_NAMES:
                 dst = paths.systemd_dir / name
@@ -1667,6 +1671,7 @@ def install_images(paths: Paths, envs: dict, images_dir: Path | None, saved_imag
 @contextlib.contextmanager
 def deployment_transaction(paths: Paths, ops: SystemOps, prefix: str, timeout: float, *, backup_keys: bool = False):
     """Recover the pre-change deployment and service state on activation failure."""
+    _check_admin_target(paths)
     pause = ServicePause(ops)
     units = {SOCKET_UNIT, TIMER_UNIT}
     units.update(f"omnibci-fw-pool@{s}.service" for s in managed_slots(paths, ops, prefix))
@@ -1839,12 +1844,13 @@ def _parse_int_slots(value: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o022)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    # The installed launcher supplies its own root before the subcommand.
+    parser.add_argument("--deploy-root", type=Path, default=Paths.deploy_root, help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--deploy-root", type=Path, default=Path("/opt/omnibci-fw-builder"))
+        p.add_argument("--deploy-root", type=Path, default=argparse.SUPPRESS)
         p.add_argument("--systemd-dir", type=Path, default=Path("/etc/systemd/system"))
-        p.add_argument("--bin-dir", type=Path, default=Path("/usr/local/bin"))
         p.add_argument("--skip-systemd", action="store_true", help=argparse.SUPPRESS)
         p.add_argument("--skip-account", action="store_true", help=argparse.SUPPRESS)
         p.add_argument("--skip-doctor", action="store_true", help=argparse.SUPPRESS)
@@ -1893,7 +1899,6 @@ def main(argv: list[str] | None = None) -> int:
     paths = Paths(
         deploy_root=args.deploy_root.resolve(),
         systemd_dir=args.systemd_dir.resolve(),
-        bin_dir=args.bin_dir.resolve(),
     )
     sysops = SystemOps(
         paths,
@@ -1988,7 +1993,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "rollback":
             print(json.dumps(rollback(paths, sysops, wait_timeout=args.wait_timeout), indent=2))
     except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError, subprocess.SubprocessError) as exc:
-        print(f"fw-builder-admin: {exc}", file=sys.stderr)
+        print(f"admin: {exc}", file=sys.stderr)
         return 1
     return 0
 

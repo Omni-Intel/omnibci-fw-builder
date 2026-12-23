@@ -6,6 +6,7 @@
 
 ```text
 /opt/omnibci-fw-builder/                 root 管理
+├── admin                               节点管理脚本（root:root 0755）
 ├── app/                                当前版本，原子切换
 │   ├── fw-builder
 │   ├── fw_builder/
@@ -36,6 +37,17 @@
 
 新建的 `github-runner` 系统账户使用 `/nonexistent` 作为登记主目录，禁止登录。注册和运行时显式使用 `runtime/<slot>/home`。每次任务前后只清空本实例的 HOME、jobs 和项目工作区。Runner 无法直接访问 `projects/`，通过归档 socket 提交结果。归档和定时清理服务也无法访问 `runtime/`、`cache/`。
 
+## 管理入口
+
+首次安装或离线升级时，在已校验的 Release 解压目录执行 `sudo ./deploy/apply.sh`。安装器会在部署根目录创建普通文件 `admin`。日常管理先进入部署根目录。
+
+```bash
+cd /opt/omnibci-fw-builder
+sudo ./admin status
+```
+
+`admin` 检查 root 权限，按脚本自身的位置调用当前版本的 `app/deploy/admin.py`。升级或回退时保持在部署根目录，避免当前工作目录随 `app/` 一起被替换。固件工作流继续使用 `fw-builder`。
+
 ### 替换旧节点
 
 采用全新安装。先在旧部署目录之外备齐发行包、四个镜像、开发密钥、Runner 包和依赖。停止调度，等任务、自更新和归档结束后停用并禁用旧实例、清理定时器和归档 socket，移除 GitHub 里的旧注册，再清理旧服务文件与目录。需要保留的历史归档须在清理前单独导出。旧缓存、工作区和注册无需迁移。清理后按下文重新安装，可复用已释放的实例名。
@@ -51,10 +63,11 @@
 `fw-builder exec` 只将当前项目和环境的目录读写挂载到 `/ccache`。禁用缓存的环境使用任务私有目录，`--verify` 每次使用全新的临时目录。宿主工作流以同一账户运行，能访问共享缓存，项目分目录只隔离构建输入。只允许相互信任的仓库使用此 Runner 组。
 
 ```bash
-sudo fw-builder-admin cache status                  # 查看各目录的状态和空闲时的字节数
-sudo fw-builder-admin cache clean --project esp32   # 仅清理 esp32
-sudo fw-builder-admin cache clean                   # 清空所有空闲编译缓存
-sudo fw-builder-admin cache prune                   # 清理已移除或已禁用的环境缓存
+cd /opt/omnibci-fw-builder
+sudo ./admin cache status                  # 查看各目录的状态和空闲时的字节数
+sudo ./admin cache clean --project esp32   # 仅清理 esp32
+sudo ./admin cache clean                   # 清空所有空闲编译缓存
+sudo ./admin cache prune                   # 清理已移除或已禁用的环境缓存
 ```
 
 普通编译持有共享锁，多个 Worker 可以并行使用同一目录。清理需要独占锁，遇到 `busy` 时跳过并报告，任务结束后可重试。命令只处理编译缓存，保留 Runner 注册、Actions 缓存和固件归档。
@@ -85,60 +98,63 @@ sudo ./deploy/apply.sh \
 ```
 
 - `lib/` 需包含同一版本的 ICU 动态库（含 libicuuc 和 libicui18n）及数据文件。安装器重建 soname 链接，验收时以服务账户加载。把各固件工作流锁定的 Action 包放到 `actions/actions_upload-artifact/<commit>.tar.gz` 等允许的目录，文件名与归档内 Git 提交须一致。
-- 如需先验收节点，可指定 `--slots 0`，检查通过后再执行 `sudo fw-builder-admin scale 1 --runner-package /data/actions-runner-linux-x64-2.338.2.tar.gz`。零实例也会启用归档和定时清理。仅首次需要注册时才导入 Runner 包。
+- 如需先验收节点，可指定 `--slots 0`。检查通过后进入部署根目录，执行 `sudo ./admin scale 1 --runner-package /data/actions-runner-linux-x64-2.338.2.tar.gz`。零实例也会启用归档和定时清理。仅首次需要注册时才导入 Runner 包。
 - 离线节点可追加 `--runner-package /data/actions-runner-linux-x64-2.338.2.tar.gz`。
 - 若首装缺少任何必需输入，脚本会一次性列出全部缺项并中止。
 - 需要注册新 Runner 时，短期组织级注册令牌通过交互提示或标准输入传入，不写入参数、日志或配置。解包后若注册失败，可用新令牌重试原命令。若仅有部分注册文件，先核实实例身份，脚本会拒绝覆盖。
 
 ## 常规升级与镜像替换
 
-从新版本解压目录执行：
+日常升级从 GitHub Release 下载并校验部署包。可选择最新版本或指定版本。
 
 ```bash
-sudo ./deploy/apply.sh
+cd /opt/omnibci-fw-builder
+sudo ./admin upgrade                    # 最新版本
+sudo ./admin upgrade --version v1.0.1   # 指定版本
 ```
 
-或使用已安装的管理员入口直接从 GitHub Release 下载校验升级：
+离线升级时，在新版本解压目录执行 `sudo ./deploy/apply.sh`。如果管理脚本缺失、内容损坏或权限异常，在已校验的同版本解压目录重新执行该命令即可修复。若 `admin` 是软链接或其他特殊文件，须先核实并处理冲突。
+
+仅更新外部资产时，直接使用已安装的版本。镜像目录须包含全部四个 SIF，依赖目录须包含完整的 `lib/` 和 `actions/`。
 
 ```bash
-sudo fw-builder-admin upgrade
-sudo fw-builder-admin upgrade --version v1.0.1
-```
-
-替换同名 SIF 镜像（无需修改 Git 或重新发布 Builder）：
-
-```bash
-sudo ./deploy/apply.sh --images /data/firmware-images
+cd /opt/omnibci-fw-builder
+sudo ./admin apply --images /data/firmware-images
+sudo ./admin apply --deps /data/runner-deps
 ```
 
 - 安装器获取互斥锁，在空闲窗口原子替换 `app/` 或镜像并刷新 `images/.metadata.json`。
 - 程序、配置、单元和镜像均无变化时，检查目标实例状态。补启意外停止的实例，保持正常运行的实例不变。等待空闲超时会恢复本次操作已经停止的服务。
 - 常规升级保留 `pool.toml` 中的目标数量（包括 `0`）、已有注册凭据、编译缓存、开发密钥和历史归档。
 
-单独更新 ICU 或 Actions 时传入完整的 `--deps /data/runner-deps`。相同版本重新执行会检查管理入口、归档 socket、清理 timer 和实例状态，修复缺失的入口或意外停止的服务。确认首次注册及远端在线状态需到 GitHub 组织 Runner 页面查看。
+相同版本重新执行会检查管理入口、归档 socket、清理 timer 和实例状态，修复缺失的入口或意外停止的服务。确认首次注册及远端在线状态需到 GitHub 组织 Runner 页面查看。
 
 ## 开发签名密钥
 
 安装器在停机前核对三把私钥与目标发行包 `config/development.toml` 中的公钥指纹。未传 `--keys` 时使用现有密钥。指纹匹配且文件集合完整时，安装器会自动修复目录和文件的所有者、组及权限。目录应为 `root:github-runner 0750`，私钥应为 `root:github-runner 0440`。密钥缺失、目录有额外条目或指纹不符时，先检查输入，服务保持运行。
 
-轮换密钥时，在包含新指纹的发行包目录下执行以下命令，提供完整的三把开发私钥。
+重新导入与当前版本指纹匹配的三把开发私钥时，在部署根目录执行以下命令。
 
 ```bash
-sudo ./deploy/apply.sh --keys /data/development-keys
+cd /opt/omnibci-fw-builder
+sudo ./admin apply --keys /data/development-keys
 ```
+
+轮换到新指纹时，在包含新指纹的发行包解压目录执行 `sudo ./deploy/apply.sh --keys /data/development-keys`，同时更新应用和密钥。
 
 替换前，安装器先将完整的旧密钥集复制到仅 root 可访问的临时目录。复制失败会在停机前中止。成功升级后，旧密钥保存在 `.previous/keys/`，目录权限为 `0700`，文件权限为 `0600`。下次升级可能替换该快照，长期备份请单独保管。
 
 ## Runner 数量管理
 
-`--slots N` 和 `fw-builder-admin scale N` 接受 `0` 至 `99` 的整数：
+`--slots N` 和 `./admin scale N` 接受 `0` 至 `99` 的整数。
 
 ```bash
-sudo fw-builder-admin status    # 只读查询本地注册文件、运行状态与版本
-sudo fw-builder-admin scale 4   # 扩容至 4，保留 01/02，补齐 03/04
-sudo fw-builder-admin scale 1   # 按 04/03/02 顺序优雅缩容
-sudo fw-builder-admin scale 0   # 等待任务结束后暂停全部 Runner（归档与清理独立运行）
-sudo fw-builder-admin scale 2   # 恢复 01/02
+cd /opt/omnibci-fw-builder
+sudo ./admin status    # 只读查询本地注册文件、运行状态与版本
+sudo ./admin scale 4   # 扩容至 4，保留 01/02，补齐 03/04
+sudo ./admin scale 1   # 按 04/03/02 顺序优雅缩容
+sudo ./admin scale 0   # 等待任务结束后暂停全部 Runner（归档与清理独立运行）
+sudo ./admin scale 2   # 恢复 01/02
 ```
 
 缩容时先确认目标实例无 `Runner.Worker`、自更新或任务目录残留，再通过信号冻结 `Runner.Listener` 并二次确认空闲后停止禁用。超时或无法确认状态时保留运行实例并报错，禁止强杀任务。缩容不注销、不删除实例目录。
@@ -146,12 +162,10 @@ sudo fw-builder-admin scale 2   # 恢复 01/02
 ## 检查与回退
 
 ```bash
-sudo fw-builder-admin check
-sudo -u github-runner /opt/omnibci-fw-builder/app/fw-builder doctor
-sudo -u github-runner /opt/omnibci-fw-builder/app/fw-builder history --limit 20
-cd /opt/omnibci-fw-builder/app
-sudo -u github-runner env FW_BUILDER_ARCHIVES=/opt/omnibci-fw-builder/projects \
-    python3 -EBs -m fw_builder.retention
+cd /opt/omnibci-fw-builder
+sudo ./admin check
+sudo -u github-runner ./app/fw-builder doctor
+sudo -u github-runner ./app/fw-builder history --limit 20
 ```
 
 新版之间升级失败时，安装器会先排空已启动的实例，再恢复此前的应用、依赖、池配置和服务状态。若排空或恢复本身失败，会报告保留的 `.recovery-*` 目录，请先核实服务和快照再重试。全新安装没有上一版本，修复输入后可重新执行安装。
@@ -159,7 +173,8 @@ sudo -u github-runner env FW_BUILDER_ARCHIVES=/opt/omnibci-fw-builder/projects \
 已有成功升级记录时可人工回退：
 
 ```bash
-sudo fw-builder-admin rollback
+cd /opt/omnibci-fw-builder
+sudo ./admin rollback
 ```
 
 安装器在 `.previous/` 中保留上一版 `app/`、`lib/`、`actions/`、配套 systemd 单元和本轮通过 `--images` 替换的旧镜像。请给镜像备份和临时副本预留磁盘空间。

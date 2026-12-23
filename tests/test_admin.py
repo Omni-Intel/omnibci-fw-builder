@@ -135,7 +135,6 @@ class AdminLifecycleTests(unittest.TestCase):
         self.paths = admin.Paths(
             deploy_root=self.root / "opt/omnibci-fw-builder",
             systemd_dir=self.root / "etc/systemd/system",
-            bin_dir=self.root / "usr/local/bin",
         )
         self.ops = FakeSysOps(self.paths)
         self.repo = Path(__file__).resolve().parents[1]
@@ -463,8 +462,9 @@ class AdminLifecycleTests(unittest.TestCase):
 
     def test_failed_manual_rollback_restores_current_release(self):
         self._install_two()
-        self.paths.admin_bin.unlink()
+        self.paths.admin_script.unlink()
         admin.apply_bundle(self.paths, self.ops, self._make_bundle("v1.0.1", "d" * 40))
+        self.assertTrue(os.access(self.paths.admin_script, os.X_OK))
         self.ops.fail_doctor_once = True
         with self.assertRaisesRegex(RuntimeError, "Simulated doctor"):
             admin.rollback(self.paths, self.ops)
@@ -472,10 +472,60 @@ class AdminLifecycleTests(unittest.TestCase):
         self.assertEqual((self.paths.previous / "app/VERSION").read_text().strip(), "1.0.0")
         self.assertEqual(admin.status_report(self.paths, self.ops)["running_slots"], 2)
 
-    def test_same_release_repairs_service_state_and_wrapper(self):
+    def test_deployment_local_admin_script(self):
+        self._install_two()
+        p = self.paths
+        script = p.deploy_root / "admin"
+        self.assertTrue(script.is_file())
+        self.assertFalse(script.is_symlink())
+        self.assertEqual(script.stat().st_mode & 0o777, 0o755)
+        if os.geteuid() == 0:
+            self.assertEqual((script.stat().st_uid, script.stat().st_gid), (0, 0))
+        content = script.read_text()
+        self.assertNotIn(str(p.deploy_root), content)
+        self.assertNotIn("/usr/local/bin", content)
+        self.assertIn('"$ROOT/app/deploy/admin.py"', content)
+        subprocess.run(["bash", "-n", script], check=True)
+        result = subprocess.run(
+            ["./admin", "status", "--json", "--skip-systemd", "--skip-account"],
+            cwd=p.deploy_root, capture_output=True, text=True,
+        )
+        if os.geteuid() == 0:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["prefix"], "test-fw")
+        else:
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Run as root", result.stderr)
+
+        # Local asset updates use the installed app as the bundle.
+        inode = script.stat().st_ino
+        self.assertEqual(admin.apply_bundle(p, self.ops, p.app)["status"], "unchanged")
+        self.assertEqual(script.stat().st_ino, inode)
+        (self.images_dir / "ncs_v3.4.1.sif").write_bytes(b"replacement")
+        admin.apply_bundle(p, self.ops, p.app, images_dir=self.images_dir)
+        self.assertEqual((p.images / "ncs_v3.4.1.sif").read_bytes(), b"replacement")
+        script.chmod(0o644)
+        admin.rollback(p, self.ops)
+        self.assertEqual(script.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(script.read_text(), content)
+
+    def test_linked_admin_refused_before_stopping_workers(self):
+        self._install_two()
+        p = self.paths
+        p.admin_script.unlink()
+        other = self.root / "other"
+        other.write_text("untouched")
+        p.admin_script.symlink_to(other)
+        with patch.object(self.ops, "drain_and_stop_slot") as drain:
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                admin.apply_bundle(p, self.ops, self._make_bundle("v1.0.1", "e" * 40))
+            drain.assert_not_called()
+        self.assertEqual(other.read_text(), "untouched")
+
+    def test_same_release_repairs_service_state_and_admin_script(self):
         self._install_two()
         p, ops = self.paths, self.ops
-        p.admin_bin.unlink()
+        p.admin_script.unlink()
         for unit in (admin.SOCKET_UNIT, admin.TIMER_UNIT):
             ops.stop_unit_sync(unit)
             ops.disable_unit(unit)
@@ -486,7 +536,10 @@ class AdminLifecycleTests(unittest.TestCase):
             self.assertEqual(ops.unit_state(unit), "active")
             self.assertTrue(ops.unit_enabled(unit))
         self.assertFalse(ops.unit_enabled(extra))
-        self.assertTrue(os.access(p.admin_bin, os.X_OK))
+        self.assertTrue(os.access(p.admin_script, os.X_OK))
+        p.admin_script.write_text("outdated")
+        self.assertEqual(admin.apply_bundle(p, ops, self.bundle)["status"], "applied")
+        self.assertEqual(p.admin_script.read_text(), admin.ADMIN_WRAPPER)
         self.assertEqual(admin.apply_bundle(p, ops, self.bundle)["status"], "unchanged")
 
     def test_lock_precedes_pool_reads(self):

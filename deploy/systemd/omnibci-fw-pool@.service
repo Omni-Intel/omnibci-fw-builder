@@ -1,0 +1,61 @@
+[Unit]
+Description=OmniBCI private Actions runner (%i)
+Requires=omnibci-fw-archive.socket
+After=network-online.target omnibci-fw-archive.socket
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=github-runner
+Group=github-runner
+WorkingDirectory=/opt/omnibci-fw-builder/runtime/%i/runner
+ExecStartPre=/usr/bin/test -x /opt/omnibci-fw-builder/app/fw-builder
+ExecStartPre=/usr/bin/test ! -e /run/docker.sock
+ExecStartPre=/usr/bin/test ! -e /opt/omnibci-fw-builder/runtime/%i/home/.ssh
+ExecStart=/usr/bin/env -i \
+    PATH=/opt/omnibci-fw-builder/app:/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+    HOME=/opt/omnibci-fw-builder/runtime/%i/home \
+    ICU_DATA=/opt/omnibci-fw-builder/lib \
+    LD_LIBRARY_PATH=/opt/omnibci-fw-builder/lib \
+    FW_BUILDER_ROOT=/opt/omnibci-fw-builder \
+    FW_BUILDER_SLOT=%i \
+    ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/omnibci-fw-builder/actions \
+    ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/omnibci-fw-builder/app/deploy/hooks/guard.sh \
+    ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/omnibci-fw-builder/app/deploy/hooks/cleanup.sh \
+    ./runsvc.sh
+Restart=always
+RestartSec=15s
+KillMode=control-group
+TimeoutStopSec=5min
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateUsers=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+PrivatePIDs=yes
+PrivateDevices=yes
+DeviceAllow=/dev/fuse rw
+BindPaths=/dev/fuse
+# Only this slot can see its runtime and identity. All slots share the project caches.
+TemporaryFileSystem=/opt/omnibci-fw-builder/runtime:ro /run:ro /opt/omnibci-fw-builder/runner/instances:ro
+BindPaths=/opt/omnibci-fw-builder/runtime/%i /opt/omnibci-fw-builder/cache
+BindPaths=/opt/omnibci-fw-builder/runner/instances/%i:/opt/omnibci-fw-builder/runtime/%i/runner
+BindPaths=/opt/omnibci-fw-builder/runtime/%i/work:/opt/omnibci-fw-builder/runtime/%i/runner/_work
+BindPaths=/opt/omnibci-fw-builder/runtime/%i/diag:/opt/omnibci-fw-builder/runtime/%i/runner/_diag
+# runsvc.sh restores the registration-time .path before starting the worker.
+BindReadOnlyPaths=/opt/omnibci-fw-builder/app/deploy/hooks/runner.path:/opt/omnibci-fw-builder/runtime/%i/runner/.path
+BindReadOnlyPaths=/run/fw-builder.sock
+BindReadOnlyPaths=/opt/omnibci-fw-builder/keys/development
+InaccessiblePaths=/opt/omnibci-fw-builder/projects -/mnt -/srv -/media
+RestrictSUIDSGID=yes
+LimitCORE=0
+CPUQuota=1200%
+MemoryMax=16G
+TasksMax=768
+
+[Install]
+WantedBy=multi-user.target

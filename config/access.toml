@@ -14,7 +14,7 @@ resources = []
 name = "Omni-Intel/omnibci-fw-stm32"
 id = 1392090406
 environments = ["ncs-v3.4.1"]
-resources = ["hal-stm32", "development-keys", "development-trust"]
+resources = ["development-keys", "development-trust"]
 
 [repositories.stm32-wifi]
 name = "Omni-Intel/omnibci-fw-stm32-wifi"
@@ -32,4 +32,4 @@ resources = []
 name = "Omni-Intel/omnibci-fw-bciband"
 id = 1477567345
 environments = ["wch-riscv-gcc-v12.2.0"]
-resources = ["wch-libraries"]
+resources = []

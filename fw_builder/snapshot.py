@@ -14,7 +14,10 @@ MAX_ARCHIVE = 32 << 20
 
 
 def request(host, path, token=None, *, missing_ok=False):
-    headers = {"User-Agent": "omnibci-fw-builder", "Accept": "application/vnd.github+json"}
+    headers = {
+        "User-Agent": "omnibci-fw-builder",
+        "Accept": "application/vnd.github+json",
+    }
     if token:
         if host != "api.github.com":
             raise ValueError("Unexpected API host")
@@ -34,7 +37,9 @@ def request(host, path, token=None, *, missing_ok=False):
                 if url.scheme != "https" or url.netloc != "codeload.github.com":
                     raise ValueError("Unexpected GitHub download host")
                 # The signed URL is temporary. Never forward API credentials or log it.
-                return request(url.netloc, url.path + ("?" + url.query if url.query else ""))
+                return request(
+                    url.netloc, url.path + ("?" + url.query if url.query else "")
+                )
             if response.status == 404 and missing_ok:
                 return None
             if response.status < 500:
@@ -51,7 +56,9 @@ def request(host, path, token=None, *, missing_ok=False):
 def snapshot(project: Project, commit: str, dest: Path, token: str) -> None:
     if not re.fullmatch("[a-f0-9]{40}", commit):
         raise ValueError("Expected a full commit ID")
-    data = request("api.github.com", f"/repos/{project.repository}/tarball/{commit}", token)
+    data = request(
+        "api.github.com", f"/repos/{project.repository}/tarball/{commit}", token
+    )
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         if archive.pax_headers.get("comment") != commit:
             raise ValueError("GitHub archive commit mismatch")
@@ -65,7 +72,12 @@ def snapshot(project: Project, commit: str, dest: Path, token: str) -> None:
                 continue
             name = item.name.removeprefix(top.name + "/")
             total += item.size
-            if (item.name == name or not name or not (item.isfile() or item.isdir())
-                    or set(name.split("/")) & {"", ".", "..", ".git"} or total > MAX_ARCHIVE):
+            if (
+                item.name == name
+                or not name
+                or not (item.isfile() or item.isdir())
+                or set(name.split("/")) & {"", ".", "..", ".git"}
+                or total > MAX_ARCHIVE
+            ):
                 raise ValueError("Unsupported repository archive entry")
             archive.extract(item.replace(name=name), dest, filter="data")

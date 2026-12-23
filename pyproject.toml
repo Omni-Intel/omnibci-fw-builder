@@ -12,3 +12,16 @@ packages = ["fw_builder"]
 
 [tool.setuptools.data-files]
 "etc/fw-builder" = ["config/*.toml"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+extend-include = ["fw-builder"]
+
+[tool.ruff.lint]
+extend-select = ["E4", "E7", "E9", "F", "I", "B", "C4", "ISC", "PERF", "PLW1510", "SIM", "TRY004"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"

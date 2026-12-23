@@ -327,7 +327,32 @@ def swap_directory(staged: Path, target: Path) -> None:
         raise OSError(err, os.strerror(err), str(target))
 
 
-def install_keys(paths: Paths, source: Path, pins: dict, gid: int) -> None:
+def _copy_private_key(src: Path, dst: Path) -> None:
+    with src.open("rb") as inp, os.fdopen(
+        os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+    ) as out:
+        shutil.copyfileobj(inp, out)
+
+
+def _backup_keys(dev_keys: Path, dest: Path) -> None:
+    if not dev_keys.is_dir() or dev_keys.is_symlink():
+        return
+    existing = [dev_keys / f"{part}-signing.pem" for part in KEY_PARTS]
+    if not all(key.is_file() and not key.is_symlink() for key in existing):
+        return
+    dest.mkdir(mode=0o700)
+    for key in existing:
+        _copy_private_key(key, dest / key.name)
+
+
+def install_keys(
+    paths: Paths,
+    source: Path,
+    pins: dict,
+    gid: int,
+    *,
+    saved_keys: Path | None = None,
+) -> None:
     ensure_no_symlink(paths.keys)
     ensure_no_symlink(paths.dev_keys)
     paths.keys.mkdir(mode=0o700, exist_ok=True)
@@ -338,15 +363,14 @@ def install_keys(paths: Paths, source: Path, pins: dict, gid: int) -> None:
         staged.mkdir(mode=0o700)
         for part in KEY_PARTS:
             key = staged / f"{part}-signing.pem"
-            with (source / key.name).open("rb") as src, os.fdopen(
-                os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-            ) as dest:
-                shutil.copyfileobj(src, dest)
+            _copy_private_key(source / key.name, key)
             verify_key_fingerprint(key, pins[part])
             os.chown(key, -1, gid)
             key.chmod(0o440)
         os.chown(staged, -1, gid)
         staged.chmod(0o750)
+        if saved_keys is not None:
+            _backup_keys(paths.dev_keys, saved_keys)
         swap_directory(staged, paths.dev_keys)
 
 
@@ -1234,6 +1258,29 @@ def _units_match(bundle: Path, systemd_dir: Path) -> bool:
     return True
 
 
+def _keys_unchanged(paths: Paths, keys_dir: Path | None) -> bool:
+    if paths.keys.is_symlink() or paths.dev_keys.is_symlink():
+        return False
+    if not paths.dev_keys.is_dir():
+        return False
+    if os.name == "posix":
+        if stat.S_IMODE(paths.keys.lstat().st_mode) != 0o750 or stat.S_IMODE(paths.dev_keys.lstat().st_mode) != 0o750:
+            return False
+    expected_names = {f"{part}-signing.pem" for part in KEY_PARTS}
+    if {entry.name for entry in paths.dev_keys.iterdir()} != expected_names:
+        return False
+    for part in KEY_PARTS:
+        name = f"{part}-signing.pem"
+        dst = paths.dev_keys / name
+        if dst.is_symlink() or not dst.is_file():
+            return False
+        if os.name == "posix" and stat.S_IMODE(dst.lstat().st_mode) != 0o440:
+            return False
+        if keys_dir is not None and sha256_file(keys_dir / name) != sha256_file(dst):
+            return False
+    return True
+
+
 def _images_unchanged(paths: Paths, envs: dict, images_dir: Path | None) -> bool:
     if not paths.metadata.is_file():
         return False
@@ -1329,6 +1376,11 @@ def _restore_previous(paths: Paths, sysops: SystemOps, saved_dir: Path) -> None:
             if src.is_file():
                 shutil.copyfile(src, paths.systemd_dir / src.name)
                 os.chmod(paths.systemd_dir / src.name, 0o644)
+    saved_keys = saved_dir / "keys"
+    if saved_keys.is_dir() and (saved_dir / "app").is_dir():
+        saved_pins = load_toml(saved_dir / "app/config/development.toml")
+        gid = os.getgid() if sysops.skip_account else pwd.getpwnam(SERVICE_USER).pw_gid
+        install_keys(paths, saved_keys, saved_pins, gid)
     saved_images = saved_dir / "images"
     if saved_images.is_dir() and (saved_dir / "app").is_dir():
         # Copies have different inode and timestamps. Recompute identity only
@@ -1491,9 +1543,9 @@ def apply_bundle(
             tree_digest(stage / name) != tree_digest(paths.deploy_root / name) for name in ("lib", "actions")
         )
         images_changed = not _images_unchanged(paths, envs, images_dir)
-        keys_missing = not all((paths.dev_keys / f"{p}-signing.pem").is_file() for p in KEY_PARTS)
+        keys_changed = not _keys_unchanged(paths, keys_dir)
         replace_files = (
-            existing_pool is None or keys_missing or deps_changed or images_changed
+            existing_pool is None or keys_changed or deps_changed or images_changed
             or tree_digest(stage / "app") != tree_digest(paths.app)
             or not _units_match(bundle, paths.systemd_dir)
         )
@@ -1537,9 +1589,9 @@ def apply_bundle(
 
         with deployment_transaction(paths, sysops, eff_prefix, wait_timeout) as previous:
             sysops.ensure_account(access, envs)
-            if keys_missing and keys_dir is not None:
+            if keys_changed and keys_dir is not None:
                 gid = os.getgid() if sysops.skip_account else pwd.getpwnam(SERVICE_USER).pw_gid
-                install_keys(paths, keys_dir, dev_pins, gid)
+                install_keys(paths, keys_dir, dev_pins, gid, saved_keys=previous / "keys")
             if deps_changed:
                 for name in ("lib", "actions"):
                     swap_directory(stage / name, paths.deploy_root / name)
@@ -1656,6 +1708,8 @@ def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -
                 live = paths.images / saved.name
                 if live.is_file():
                     copy_image_file(live, current / "images" / saved.name)
+        if (paths.previous / "keys").is_dir():
+            _backup_keys(paths.dev_keys, current / "keys")
         _restore_previous(paths, sysops, paths.previous)
         sysops.run_doctor()
         ensure_aux_services(sysops)

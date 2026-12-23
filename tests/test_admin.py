@@ -685,3 +685,40 @@ class AdminLifecycleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 5, token_stdin=True)
             self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 2)
+
+    def test_key_rotation_permission_repair_and_rollback(self):
+        with patch.object(admin, "verify_key_fingerprint"):
+            self._install_two()
+            p = self.paths
+            old_tree = admin.tree_digest(p.dev_keys)
+
+            # Drifted key permissions are repaired when --keys is passed.
+            stm32_key = p.dev_keys / "stm32-signing.pem"
+            stm32_key.chmod(0o644)
+            repaired = admin.apply_bundle(p, self.ops, self.bundle, keys_dir=self.keys_dir)
+            self.assertEqual(repaired["status"], "applied")
+            self.assertEqual(stm32_key.stat().st_mode & 0o777, 0o440)
+
+            # Rotating keys fails safely and restores prior keys if doctor fails.
+            new_keys = self.root / "in-keys-v2"
+            new_keys.mkdir()
+            for part in admin.KEY_PARTS:
+                (new_keys / f"{part}-signing.pem").write_bytes(f"key:{part}:v2".encode())
+            bundle_v2 = self._make_bundle("v1.0.1", "c" * 40)
+            self.ops.fail_doctor_once = True
+            with self.assertRaises(RuntimeError):
+                admin.apply_bundle(p, self.ops, bundle_v2, keys_dir=new_keys)
+            self.assertEqual(admin.tree_digest(p.dev_keys), old_tree)
+
+            # Successful rotation installs new keys with 0440 and manual rollback restores old keys.
+            rotated = admin.apply_bundle(p, self.ops, bundle_v2, keys_dir=new_keys)
+            self.assertEqual(rotated["status"], "applied")
+            self.assertEqual((p.dev_keys / "stm32-signing.pem").read_bytes(), b"key:stm32:v2")
+            self.assertEqual((p.dev_keys / "stm32-signing.pem").stat().st_mode & 0o777, 0o440)
+            self.assertTrue((p.previous / "keys/stm32-signing.pem").is_file())
+            self.assertEqual((p.previous / "keys").stat().st_mode & 0o777, 0o700)
+            self.assertEqual((p.previous / "keys/stm32-signing.pem").stat().st_mode & 0o777, 0o600)
+
+            rb = admin.rollback(p, self.ops)
+            self.assertEqual(rb["status"], "rolled_back")
+            self.assertEqual(admin.tree_digest(p.dev_keys), old_tree)

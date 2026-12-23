@@ -1250,6 +1250,8 @@ class SystemOps:
         # Register using the exact same private mount view as omnibci-fw-pool@.service.
         cmd = [
             "systemd-run",
+            # Bash must expand the token read from stdin, not the service manager.
+            "--expand-environment=no",
             "--pipe",
             "--wait",
             "--quiet",

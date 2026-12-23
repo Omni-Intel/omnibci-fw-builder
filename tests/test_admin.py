@@ -444,6 +444,33 @@ class AdminLifecycleTests(unittest.TestCase):
             )
             stop.assert_not_called()
 
+    def test_registration_passes_token_only_through_stdin(self):
+        ops = admin.SystemOps(self.paths)
+        deps = admin.load_toml(self.repo / "config/dependencies.toml")
+        token = "fixture-$USER-123"
+        with patch.object(subprocess, "run") as run:
+            ops.register_runner("test-fw-01", deps, token + "\r\n")
+
+        cmd = run.call_args.args[0]
+        stdin = run.call_args.kwargs["input"]
+        # systemd otherwise expands the Bash expression before stdin is read.
+        self.assertIn("--expand-environment=no", cmd[1 : cmd.index("/usr/bin/env")])
+        self.assertNotIn(token, " ".join(cmd))
+        self.assertEqual(stdin, (token + "\n").encode())
+
+        # Run the actual registration shell without systemd, GitHub or credentials.
+        script = self.root / "config.sh"
+        script.write_text(
+            "#!/bin/bash\n"
+            "set -eu\n"
+            "test \"$ACTIONS_RUNNER_INPUT_TOKEN\" = 'fixture-$USER-123'\n"
+            'test "$5" = test-fw-01\n'
+        )
+        script.chmod(0o755)
+        subprocess.run(
+            cmd[cmd.index("/usr/bin/env") :], input=stdin, cwd=self.root, check=True
+        )
+
     def test_unpacked_runner_can_retry_registration(self):
         slot = "test-fw-01"
         inst = self.paths.instances / slot

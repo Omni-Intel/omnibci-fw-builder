@@ -1,20 +1,164 @@
 """Provide offline execution and content-checked artifact storage."""
 
 import argparse
+import grp
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
+import tomllib
 from pathlib import Path
 
 from .archive import metadata, read_info, verify
-from .config import ENVIRONMENTS, IMAGES, PROJECTS, RESOURCES, revision
+from .config import (
+    DEPLOY_ROOT,
+    ENVIRONMENTS,
+    IMAGES,
+    POOL_CONFIG,
+    PROJECTS,
+    RESOURCES,
+    RUNTIME_ROOT,
+    SHA256_RE,
+    image_identity,
+    pool_config,
+    revision,
+    version,
+)
 from .publish import publish
 from .runtime import execute
 from .security import guard
 from .workspace import Job, output
+
+KEY_PARTS = ("stm32", "e73", "dongle")
+
+
+def _check_dir(path: Path, *, mode: int, group: str | None = None) -> None:
+    if path.is_symlink() or path.resolve(strict=True) != path:
+        raise ValueError(f"Linked directory: {path}")
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"Missing directory: {path}")
+    if os.name == "posix":
+        expected_gid = grp.getgrnam(group).gr_gid if group else 0
+        if info.st_uid != 0 or info.st_gid != expected_gid or stat.S_IMODE(info.st_mode) != mode:
+            raise ValueError(f"Unexpected ownership or mode on {path}")
+
+
+def _verify_trust_file(path: Path) -> dict:
+    if path.is_symlink() or path.resolve(strict=True) != path:
+        raise ValueError(f"Linked resource: {path}")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or not os.access(path, os.R_OK):
+        raise ValueError(f"Unreadable resource: {path}")
+    if os.name == "posix":
+        if info.st_uid != 0 or info.st_gid != 0 or (stat.S_IMODE(info.st_mode) & 0o022):
+            raise ValueError(f"Unexpected ownership or mode on {path}")
+    with path.open("rb") as stream:
+        pins = tomllib.load(stream)
+    if set(pins) != set(KEY_PARTS):
+        raise ValueError("Invalid development trust keys")
+    for part in KEY_PARTS:
+        if not isinstance(pins[part], str) or not SHA256_RE.fullmatch(pins[part]):
+            raise ValueError(f"Invalid trust fingerprint for {part}")
+    return pins
+
+
+def _verify_keys_dir(keys_dir: Path, expected_pins: dict) -> None:
+    _check_dir(keys_dir.parent, mode=0o750, group="github-runner")
+    _check_dir(keys_dir, mode=0o750, group="github-runner")
+    expected_names = {f"{part}-signing.pem" for part in KEY_PARTS}
+    actual_names = {entry.name for entry in keys_dir.iterdir()}
+    if actual_names != expected_names:
+        raise ValueError("Unexpected entries in development keys directory")
+    expected_gid = grp.getgrnam("github-runner").gr_gid if os.name == "posix" else 0
+    for part in KEY_PARTS:
+        key = keys_dir / f"{part}-signing.pem"
+        if key.is_symlink() or key.resolve(strict=True) != key:
+            raise ValueError(f"Linked key: {key}")
+        info = key.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Invalid key file: {key}")
+        if os.name == "posix":
+            if info.st_uid != 0 or info.st_gid != expected_gid or stat.S_IMODE(info.st_mode) != 0o440:
+                raise ValueError(f"Unexpected ownership or mode on {key}")
+        proc = subprocess.run(
+            ["openssl", "pkey", "-passin", "pass:", "-in", str(key), "-pubout", "-outform", "DER"],
+            check=True,
+            capture_output=True,
+        )
+        actual = hashlib.sha256(proc.stdout).hexdigest()
+        if actual != expected_pins[part]:
+            raise ValueError(f"Wrong development key fingerprint for {part}")
+
+
+def _probe_environment(name: str, cfg: dict, image: Path) -> None:
+    probe = cfg.get("probe")
+    if not isinstance(probe, list) or not probe or not all(isinstance(p, str) and p for p in probe):
+        raise ValueError(f"Missing probe for {name}")
+    with tempfile.TemporaryDirectory(prefix="fw-doctor-") as tmp:
+        session = Path(tmp) / "session"
+        home = Path(tmp) / "home"
+        session.mkdir()
+        home.mkdir()
+        cmd = [
+            "apptainer", "run", "--userns", "--net", "--network", "none", "--containall",
+            "--cleanenv", "--no-eval", "--no-mount", "hostfs,bind-paths",
+            "--workdir", str(session), "--pwd", "/", str(image), *probe,
+        ]
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(home)}
+        result = subprocess.run(cmd, env=env, cwd=tmp, capture_output=True, text=True, timeout=120)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            reason = detail[-1] if detail else f"exit {result.returncode}"
+            raise ValueError(f"Probe failed for {name}: {reason}")
+
+
+def run_doctor() -> None:
+    _check_dir(DEPLOY_ROOT, mode=0o755)
+    _check_dir(DEPLOY_ROOT / "app", mode=0o755)
+    _check_dir(IMAGES, mode=0o755)
+    if POOL_CONFIG.exists() or POOL_CONFIG.is_symlink():
+        pool = pool_config(POOL_CONFIG)
+        print(f"pool {pool['prefix']} slots={pool['slots']} OK")
+    else:
+        raise ValueError(f"Missing pool configuration: {POOL_CONFIG}")
+    subprocess.run(["apptainer", "--version"], check=True)
+    for name, cfg in ENVIRONMENTS.items():
+        image = IMAGES / cfg["image"]
+        image_identity(image)
+        _probe_environment(name, cfg, image)
+        print(name, "OK")
+    trust_pins = None
+    if "development-trust" in RESOURCES:
+        trust_pins = _verify_trust_file(Path(RESOURCES["development-trust"]["source"]))
+        print("development-trust OK")
+    for name, item in RESOURCES.items():
+        if name == "development-trust":
+            continue
+        source = Path(item["source"])
+        if name == "development-keys":
+            if trust_pins is None:
+                raise ValueError("Missing development-trust resource")
+            _verify_keys_dir(source, trust_pins)
+        else:
+            if source.is_symlink() or source.resolve(strict=True) != source or not os.access(source, os.R_OK):
+                raise ValueError(f"Missing resource {name}")
+        print(name, "OK")
+
+
+def _inspect_environment(name: str) -> dict:
+    cfg = dict(ENVIRONMENTS[name])
+    image = IMAGES / cfg["image"]
+    cfg["image_path"] = str(image)
+    try:
+        cfg["sha256"] = image_identity(image)["sha256"]
+    except (OSError, ValueError, KeyError):
+        pass
+    return cfg
 
 
 def main():
@@ -35,27 +179,18 @@ def main():
     actions.add_parser("archive").add_argument("--name", required=True)
     actions.add_parser("verify").add_argument("path", type=Path)
     history = actions.add_parser("history")
-    history.add_argument("--root", type=Path, default=Path("/var/lib/github-runner/projects"))
+    history.add_argument("--root", type=Path, default=RUNTIME_ROOT / "projects")
     history.add_argument("--limit", type=int, default=20)
     argv = sys.argv[1:]
     pos = argv.index("--") if argv[:1] == ["exec"] and "--" in argv else len(argv)
     args = parser.parse_args(argv[:pos])
     try:
         if args.action == "env":
-            print(json.dumps(ENVIRONMENTS[args.name], indent=2) if args.op == "inspect" else "\n".join(ENVIRONMENTS))
+            print(json.dumps(_inspect_environment(args.name), indent=2) if args.op == "inspect" else "\n".join(ENVIRONMENTS))
         elif args.action == "version":
-            print("fw-builder", revision())
+            print(f"fw-builder {version()} ({revision()})")
         elif args.action == "doctor":
-            for name, cfg in ENVIRONMENTS.items():
-                with (IMAGES / cfg["image"]).open("rb") as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != cfg["sha256"]:
-                        raise ValueError(f"Unexpected image for {name}")
-                print(name, "OK")
-            for name, item in RESOURCES.items():
-                if not os.access(item["source"], os.R_OK):
-                    raise ValueError(f"Missing resource {name}")
-                print(name, "OK")
-            subprocess.run(["apptainer", "--version"], check=True)
+            run_doctor()
         elif args.action in ("guard", "cleanup"):
             guard(completed=args.action == "cleanup")
         elif args.action == "verify":

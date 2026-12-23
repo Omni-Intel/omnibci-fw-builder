@@ -1,0 +1,264 @@
+import hashlib
+import io
+import json
+import os
+import shutil
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from deploy import admin
+from deploy.package_release import build_release
+
+
+class FakeSysOps:
+    """In-memory stand-in for systemd, runner registration, and doctor."""
+
+    def __init__(self, paths: admin.Paths):
+        self.paths = paths
+        self.skip_account = True
+        self.skip_systemd = False
+        self.skip_doctor = False
+        self.enabled: dict[str, bool] = {}
+        self.state: dict[str, str] = {}
+        self.activity: dict[str, str] = {}
+        self.registered_calls: list[str] = []
+        self.fail_doctor_once = False
+        self.fail_drain_slots: set[str] = set()
+        self.reloaded = 0
+
+    def ensure_account(self, projects: dict) -> None:
+        self.paths.runtime_root.mkdir(parents=True, exist_ok=True)
+        for p in projects:
+            (self.paths.runtime_root / "projects" / p / "archive").mkdir(parents=True, exist_ok=True)
+
+    def ensure_slot_dirs(self, slot: str) -> None:
+        for d in (
+            self.paths.instances / slot / "_work",
+            self.paths.instances / slot / "_diag",
+            self.paths.runtime_root / "runners" / slot / "work",
+            self.paths.runtime_root / "runners" / slot / "diag",
+            self.paths.runtime_root / "runners" / slot / "home",
+            self.paths.runtime_root / "runners" / slot / "jobs",
+            self.paths.runtime_root / "runners" / slot / "runner",
+            self.paths.runtime_root / "cache" / slot,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+
+    def check_resources_for_slots(self, slots: int) -> None:
+        admin.validate_slots(slots)
+
+    def unit_state(self, unit: str) -> str:
+        return self.state.get(unit, "inactive")
+
+    def unit_enabled(self, unit: str) -> bool:
+        return self.enabled.get(unit, False)
+
+    def list_active_units(self, pattern: str) -> list[str]:
+        import fnmatch
+        return sorted(u for u, st in self.state.items() if st in ("active", "activating") and fnmatch.fnmatch(u, pattern))
+
+    def daemon_reload(self) -> None:
+        self.reloaded += 1
+
+    def verify_units(self, unit_files: list[Path]) -> None:
+        return None
+
+    def start_unit(self, unit: str, *, enable: bool = False) -> None:
+        if enable:
+            self.enabled[unit] = True
+        self.state[unit] = "active"
+
+    def disable_unit(self, unit: str) -> None:
+        self.enabled[unit] = False
+
+    def stop_unit_nowait(self, unit: str) -> None:
+        self.state[unit] = "inactive"
+
+    def stop_unit_sync(self, unit: str) -> None:
+        self.state[unit] = "inactive"
+
+    def drain_and_stop_slot(self, slot: str, *, disable: bool, timeout: float) -> None:
+        if slot in self.fail_drain_slots:
+            raise RuntimeError(f"Timed out waiting for {slot} to become idle")
+        unit = f"omnibci-fw-pool@{slot}.service"
+        if disable:
+            self.enabled[unit] = False
+        self.state[unit] = "inactive"
+
+    def wait_for_aux_services_idle(self, timeout: float) -> None:
+        return None
+
+    def unpack_runner(self, slot: str, package: Path) -> None:
+        self.ensure_slot_dirs(slot)
+
+    def register_runner(self, slot: str, deps: dict, token: str) -> None:
+        if not token:
+            raise ValueError("Missing token")
+        inst = self.paths.instances / slot
+        (inst / ".runner").write_text(f'{{"agentName":"{slot}"}}\n', encoding="utf-8")
+        (inst / ".credentials").write_text('{"scheme":"OAuth"}\n', encoding="utf-8")
+        self.registered_calls.append(slot)
+
+    def run_doctor(self) -> None:
+        if self.fail_doctor_once:
+            self.fail_doctor_once = False
+            raise RuntimeError("Simulated doctor failure")
+
+    def local_runner_version(self, slot: str) -> str:
+        return "2.338.2" if (self.paths.instances / slot / ".runner").is_file() else "not-installed"
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX deployment tests")
+class AdminLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.paths = admin.Paths(
+            deploy_root=self.root / "opt/omnibci-fw-builder",
+            runtime_root=self.root / "var/lib/github-runner",
+            systemd_dir=self.root / "etc/systemd/system",
+            bin_dir=self.root / "usr/local/bin",
+        )
+        self.ops = FakeSysOps(self.paths)
+        self.repo = Path(__file__).resolve().parents[1]
+        self.bundle = self._make_bundle("v1.0.0", "a" * 40)
+        self.images_dir = self.root / "in-images"
+        self.images_dir.mkdir()
+        for name in ("esp-idf_v6.1.1.sif", "ncs_v3.4.1.sif", "arm-gnu_v14.2.1.sif", "wch-riscv-gcc_v12.2.0.sif"):
+            (self.images_dir / name).write_bytes(f"image:{name}:v1".encode())
+        self.keys_dir = self.root / "in-keys"
+        self.keys_dir.mkdir()
+        for part in admin.KEY_PARTS:
+            (self.keys_dir / f"{part}-signing.pem").write_bytes(f"key:{part}".encode())
+        self.deps_dir = self.root / "in-deps"
+        (self.deps_dir / "lib").mkdir(parents=True)
+        (self.deps_dir / "lib/libicuuc.so.77.1").write_bytes(b"icu")
+        (self.deps_dir / "actions/actions_checkout").mkdir(parents=True)
+        self.runner_pkg = self.root / "runner.tar.gz"
+        self.runner_pkg.write_bytes(b"fake-runner-tarball")
+        self.runner_sha = hashlib.sha256(b"fake-runner-tarball").hexdigest()
+
+    def _make_bundle(self, tag: str, commit: str) -> Path:
+        out = self.root / f"pkg-{tag}-{commit[:6]}"
+        # Temporarily copy repo if testing a different version
+        src = self.repo
+        if tag != "v1.0.0":
+            src = self.root / f"src-{tag}"
+            shutil.copytree(self.repo, src, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            py = src / "pyproject.toml"
+            py.write_text(py.read_text(encoding="utf-8").replace('version = "1.0.0"', f'version = "{tag[1:]}"'), encoding="utf-8")
+        archive_path, _ = build_release(src, out, tag, commit)
+        extracted = out / "extracted"
+        with tarfile.open(archive_path, mode="r:gz") as tar:
+            tar.extractall(extracted, filter="data")
+        return extracted / f"omnibci-fw-builder-{tag}"
+
+    def _patch_deps_and_keys(self):
+        return (
+            patch.object(admin, "verify_key_fingerprint", return_value=None),
+            patch.object(admin, "runner_asset", return_value={"filename": "actions-runner.tar.gz", "url": "https://github.com/actions/runner/x", "sha256": self.runner_sha}),
+        )
+
+    def test_fresh_install_lists_all_missing_inputs_at_once(self):
+        with self.assertRaises(ValueError) as ctx:
+            admin.apply_bundle(self.paths, self.ops, self.bundle, prefix="test-fw", slots=2)
+        msg = str(ctx.exception)
+        for item in ("esp-idf_v6.1.1.sif", "ncs_v3.4.1.sif", "stm32-signing.pem", "lib/", "actions/"):
+            self.assertIn(item, msg)
+
+    def test_full_lifecycle_scaling_upgrade_and_rollback(self):
+        p1, p2 = self._patch_deps_and_keys()
+        with p1, p2:
+            # Fresh install with 2 slots.
+            res = admin.apply_bundle(
+                self.paths, self.ops, self.bundle,
+                images_dir=self.images_dir, keys_dir=self.keys_dir, deps_dir=self.deps_dir,
+                runner_package=self.runner_pkg, prefix="test-fw", slots=2,
+                token_provider=lambda needed: {s: f"tok-{s}" for s in needed},
+            )
+            self.assertEqual(res["status"], "applied")
+            self.assertEqual(self.ops.registered_calls, ["test-fw-01", "test-fw-02"])
+            self.assertTrue((self.paths.images / ".metadata.json").is_file())
+            self.assertEqual(admin.read_pool_toml(self.paths.pool_toml), {"prefix": "test-fw", "slots": 2})
+
+            # Idempotent re-run does nothing.
+            re_res = admin.apply_bundle(self.paths, self.ops, self.bundle)
+            self.assertEqual(re_res["status"], "unchanged")
+
+            # Same-name image replacement refreshes metadata without changing git.
+            old_meta = json.loads(self.paths.metadata.read_text(encoding="utf-8"))["images"]["ncs_v3.4.1.sif"]
+            (self.images_dir / "ncs_v3.4.1.sif").write_bytes(b"image:ncs_v3.4.1.sif:v2")
+            img_res = admin.apply_bundle(self.paths, self.ops, self.bundle, images_dir=self.images_dir)
+            self.assertEqual(img_res["status"], "applied")
+            new_meta = json.loads(self.paths.metadata.read_text(encoding="utf-8"))["images"]["ncs_v3.4.1.sif"]
+            self.assertNotEqual(old_meta["sha256"], new_meta["sha256"])
+
+            # Scale 2 -> 4 -> 4 -> 1 -> 0 -> upgrade preserves 0 -> scale back to 2.
+            deps = admin.load_toml(self.paths.app / "config/dependencies.toml")
+            admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 4, token_provider=lambda needed: {s: f"tok-{s}" for s in needed})
+            self.assertEqual(self.ops.registered_calls, ["test-fw-01", "test-fw-02", "test-fw-03", "test-fw-04"])
+            admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 4)
+            self.assertEqual(len(self.ops.registered_calls), 4)
+
+            # Busy slot timeout prevents stopping or updating pool.toml.
+            self.ops.fail_drain_slots.add("test-fw-04")
+            with self.assertRaises(RuntimeError):
+                admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 1, wait_timeout=1.0)
+            self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 4)
+            self.ops.fail_drain_slots.clear()
+
+            admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 1)
+            self.assertEqual(self.ops.unit_state("omnibci-fw-pool@test-fw-01.service"), "active")
+            self.assertEqual(self.ops.unit_state("omnibci-fw-pool@test-fw-02.service"), "inactive")
+            self.assertTrue((self.paths.instances / "test-fw-04/.credentials").is_file())
+
+            admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 0)
+            self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 0)
+            self.assertEqual(self.ops.unit_state("omnibci-fw-archive.socket"), "active")
+            self.assertEqual(self.ops.unit_state("omnibci-fw-retention.timer"), "active")
+
+            # Cross-version upgrade preserves slots = 0 and failed doctor auto-rolls back.
+            bundle_v2 = self._make_bundle("v1.0.1", "b" * 40)
+            self.ops.fail_doctor_once = True
+            with self.assertRaises(RuntimeError):
+                admin.apply_bundle(self.paths, self.ops, bundle_v2)
+            self.assertEqual((self.paths.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0")
+            self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 0)
+
+            up_res = admin.apply_bundle(self.paths, self.ops, bundle_v2)
+            self.assertEqual(up_res["status"], "applied")
+            self.assertEqual((self.paths.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.1")
+            self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 0)
+
+            # Scale back to 2 reuses existing registrations (no new tokens required).
+            admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 2)
+            self.assertEqual(len(self.ops.registered_calls), 4)
+            self.assertEqual(self.ops.unit_state("omnibci-fw-pool@test-fw-01.service"), "active")
+            self.assertEqual(self.ops.unit_state("omnibci-fw-pool@test-fw-02.service"), "active")
+
+            # Manual rollback returns to 1.0.0.
+            rb = admin.rollback(self.paths, self.ops)
+            self.assertEqual(rb["status"], "rolled_back")
+            self.assertEqual((self.paths.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0")
+
+            # Prefix change is forbidden.
+            with self.assertRaises(ValueError):
+                admin.apply_bundle(self.paths, self.ops, self.bundle, prefix="other-fw")
+
+            # Concurrent lock is rejected.
+            fd = admin._lock_ctx(self.paths.lock_file)
+            try:
+                with self.assertRaises(RuntimeError):
+                    admin._lock_ctx(self.paths.lock_file)
+            finally:
+                admin.release_lock(fd)
+
+            # Missing registration token fails cleanly without modifying existing slots.
+            with patch("sys.stdin", io.StringIO("")):
+                with self.assertRaises(ValueError):
+                    admin.reconcile_slots(self.paths, self.ops, deps, "test-fw", 5, token_stdin=True)
+            self.assertEqual(admin.read_pool_toml(self.paths.pool_toml)["slots"], 2)

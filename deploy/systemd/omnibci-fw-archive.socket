@@ -7,7 +7,7 @@ SocketUser=root
 SocketGroup=github-runner
 SocketMode=0660
 Accept=yes
-MaxConnections=4
+MaxConnections=16
 RemoveOnStop=yes
 
 [Install]

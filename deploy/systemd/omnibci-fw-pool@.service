@@ -17,13 +17,13 @@ ExecStartPre=/usr/bin/test ! -e /var/lib/github-runner/.ssh
 ExecStart=/usr/bin/env -i \
     PATH=/var/lib/github-runner/app:/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
     HOME=/var/lib/github-runner/runners/%i/home \
-    ICU_DATA=/opt/omnibci-fw-builder/pool/lib \
-    LD_LIBRARY_PATH=/opt/omnibci-fw-builder/pool/lib \
+    ICU_DATA=/opt/omnibci-fw-builder/lib \
+    LD_LIBRARY_PATH=/opt/omnibci-fw-builder/lib \
     FW_BUILDER_ROOT=/var/lib/github-runner \
     FW_BUILDER_SLOT=%i \
-    ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/omnibci-fw-builder/pool/actions \
-    ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/omnibci-fw-builder/pool/app/deploy/guard.sh \
-    ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/omnibci-fw-builder/pool/app/deploy/cleanup.sh \
+    ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/omnibci-fw-builder/actions \
+    ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/omnibci-fw-builder/app/deploy/hooks/guard.sh \
+    ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/omnibci-fw-builder/app/deploy/hooks/cleanup.sh \
     ./runsvc.sh
 Restart=always
 RestartSec=15s
@@ -40,14 +40,17 @@ PrivatePIDs=yes
 PrivateDevices=yes
 DeviceAllow=/dev/fuse rw
 BindPaths=/dev/fuse
-# Expose only one slot and its cache. Archive writes go through the local socket.
-TemporaryFileSystem=/var/lib/github-runner:ro /run:ro
+# Mask sibling runner instances and expose only this slot's state and instance.
+TemporaryFileSystem=/var/lib/github-runner:ro /run:ro /opt/omnibci-fw-builder/runner/instances:ro
 BindPaths=/var/lib/github-runner/runners/%i /var/lib/github-runner/cache/%i
+BindPaths=/opt/omnibci-fw-builder/runner/instances/%i:/var/lib/github-runner/runners/%i/runner
+BindPaths=/var/lib/github-runner/runners/%i/work:/var/lib/github-runner/runners/%i/runner/_work
+BindPaths=/var/lib/github-runner/runners/%i/diag:/var/lib/github-runner/runners/%i/runner/_diag
 # runsvc.sh restores the registration-time .path before starting the worker.
-BindReadOnlyPaths=/opt/omnibci-fw-builder/pool/app/deploy/runner.path:/var/lib/github-runner/runners/%i/runner/.path
+BindReadOnlyPaths=/opt/omnibci-fw-builder/app/deploy/hooks/runner.path:/var/lib/github-runner/runners/%i/runner/.path
 BindReadOnlyPaths=/run/fw-builder.sock
-BindReadOnlyPaths=/opt/omnibci-ci/keys/development
-BindReadOnlyPaths=/opt/omnibci-fw-builder/pool/app:/var/lib/github-runner/app
+BindReadOnlyPaths=/opt/omnibci-fw-builder/keys/development
+BindReadOnlyPaths=/opt/omnibci-fw-builder/app:/var/lib/github-runner/app
 InaccessiblePaths=-/mnt -/srv -/media
 RestrictSUIDSGID=yes
 LimitCORE=0

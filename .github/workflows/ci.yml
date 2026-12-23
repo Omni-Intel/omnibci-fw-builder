@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: ['main', 'dev/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run || 'true' }}
+    steps:
+      - id: check
+        name: Skip duplicate branch run if matching release tag exists
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])') || { echo "should_run=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          tag="v${version}"
+          resolved=$(git ls-remote --tags origin "refs/tags/${tag}^{}" "refs/tags/${tag}" | awk '{print $1, $2}')
+          if echo "$resolved" | grep -q "^${GITHUB_SHA} "; then
+            echo "Matching tag ${tag} covers ${GITHUB_SHA}; skipping duplicate branch CI." >> "$GITHUB_STEP_SUMMARY"
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    needs: gate
+    if: needs.gate.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run unit and contract tests
+        run: python3 -B -m unittest discover -s tests -v
+      - name: Check shell scripts
+        run: bash -n deploy/apply.sh deploy/hooks/guard.sh deploy/hooks/cleanup.sh
+      - name: Validate systemd unit syntax
+        run: |
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          cp deploy/systemd/* "$stage/"
+          systemd-analyze verify \
+            "$stage/omnibci-fw-pool@ci-fw-01.service" \
+            "$stage/omnibci-fw-archive.socket" \
+            "$stage/omnibci-fw-retention.timer" \
+            "$stage/omnibci-fw-retention.service" || true
+          python3 -c '
+          import configparser, pathlib
+          for p in sorted(pathlib.Path("deploy/systemd").iterdir()):
+              cp = configparser.ConfigParser(interpolation=None, strict=False)
+              cp.read(p, encoding="utf-8")
+              assert cp.has_section("Unit"), p
+          print("Parsed all systemd units cleanly.")
+          '
+      - name: Build and verify extracted release bundle
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          out=$(mktemp -d)
+          trap 'rm -rf -- "$out"' EXIT
+          python3 -B deploy/package_release.py --output-dir "$out" --tag "v${version}" --commit "$GITHUB_SHA"
+          (cd "$out" && sha256sum -c SHA256SUMS)
+          mkdir "$out/extracted"
+          tar -xzf "$out/omnibci-fw-builder-v${version}.tar.gz" -C "$out/extracted"
+          cd "$out/extracted/omnibci-fw-builder-v${version}"
+          test -f VERSION && test -f REVISION
+          test "$(cat VERSION)" = "$version"
+          test "$(cat REVISION)" = "$GITHUB_SHA"
+          python3 -B -m unittest discover -s tests -v
+          bash -n deploy/apply.sh deploy/hooks/guard.sh deploy/hooks/cleanup.sh

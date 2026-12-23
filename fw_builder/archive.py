@@ -7,7 +7,7 @@ import re
 import stat
 from datetime import UTC, datetime
 
-from .config import environment, label, revision
+from .config import environment, image_identity, label, revision
 
 MAX_FILES = 64
 MAX_SIZE = 32 << 20
@@ -65,10 +65,15 @@ def verify(path):
 def metadata(job, name):
     report = json.loads(job.report.read_bytes())
     env = report["environment"]
-    cfg, _ = environment(job.project, env)
+    _, image = environment(job.project, env)
+    current = image_identity(image)
+    if report.get("image") != current:
+        raise ValueError("Image changed before archive; retry the build")
     if report["files"] != inventory(job.dist):
         raise ValueError("Output changed after verification")
-    return dict(project=job.project.name, repository=job.project.repository, name=label(name),
-                environment=env, image_sha256=cfg["sha256"], builder_commit=revision(),
-                commit=job.commit, ref=os.environ["GITHUB_REF"], run=job.run, runner=job.slot,
-                created_utc=datetime.now(UTC).isoformat(), files=report["files"])
+    return dict(
+        project=job.project.name, repository=job.project.repository, name=label(name),
+        environment=env, image_sha256=current["sha256"], builder_commit=revision(),
+        commit=job.commit, ref=os.environ["GITHUB_REF"], run=job.run, runner=job.slot,
+        created_utc=datetime.now(UTC).isoformat(), files=report["files"],
+    )

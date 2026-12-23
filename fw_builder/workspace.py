@@ -4,10 +4,11 @@ import os
 import re
 from pathlib import Path
 
+from .config import RUNTIME_ROOT
 from .security import job_project, slot
 from .snapshot import snapshot
 
-ROOT = Path("/var/lib/github-runner")
+ROOT = RUNTIME_ROOT
 
 
 class Job:

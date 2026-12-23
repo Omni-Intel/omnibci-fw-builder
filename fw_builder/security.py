@@ -6,7 +6,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .config import PROJECTS, Project
+from .config import PROJECTS, RUNTIME_ROOT, Project, pool_config
 
 
 def allowed_event(project: Project, event: str, payload: dict) -> bool:
@@ -21,7 +21,7 @@ def allowed_event(project: Project, event: str, payload: dict) -> bool:
 
 
 def job_project() -> Project:
-    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     for project in PROJECTS.values():
         if (os.environ["GITHUB_REPOSITORY"] == project.repository
                 and allowed_event(project, os.environ["GITHUB_EVENT_NAME"], payload)):
@@ -29,19 +29,23 @@ def job_project() -> Project:
     raise ValueError("Untrusted firmware job")
 
 
-def slot() -> str:
+def slot(pool_path: Path | None = None) -> str:
+    prefix = pool_config(pool_path)["prefix"]
     name = os.environ["FW_BUILDER_SLOT"]
-    if not re.fullmatch(r"tr-fw-[0-9]{2}", name):
+    if not re.fullmatch(rf"{re.escape(prefix)}-(?:0[1-9]|[1-9][0-9])", name):
         raise ValueError("Unknown firmware runner")
     return name
 
 
 def clean_slot(root: Path) -> None:
     # Never derive deletion targets from a workflow path or follow a job symlink.
+    # Never traverse runner/ or diag/ so registration credentials stay untouched.
     if root.resolve(strict=True) != root:
         raise ValueError("Linked runner directory")
     folders = [root / "jobs", root / "home"]
-    work = root / "runner" / "_work"
+    work = root / "work"
+    if work.is_symlink():
+        raise ValueError("Linked work directory")
     if work.exists():
         if work.resolve(strict=True) != work:
             raise ValueError("Linked work directory")
@@ -60,9 +64,9 @@ def clean_slot(root: Path) -> None:
 def guard(*, completed: bool = False) -> None:
     if not completed:
         job_project()
-    root = Path("/var/lib/github-runner/runners") / slot()
+    root = RUNTIME_ROOT / "runners" / slot()
     clean_slot(root)
     if not completed:
-        # The runner creates this working directory before executing its start hook.
+        # Create the repository work directory before the runner enters job steps.
         repo = os.environ["GITHUB_REPOSITORY"].split("/")[1]
-        (root / "runner" / "_work" / repo / repo).mkdir(parents=True, exist_ok=True)
+        (root / "work" / repo / repo).mkdir(parents=True, exist_ok=True)

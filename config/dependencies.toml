@@ -1,0 +1,27 @@
+[release]
+repository = "Omni-Intel/omnibci-fw-builder"
+
+[runner]
+version = "2.338.2"
+organization_url = "https://github.com/Omni-Intel"
+group = "omnibci-firmware"
+labels = [
+    "omnibci-firmware",
+    "esp-idf-6-1-1",
+    "ncs-3-4-1",
+    "arm-gnu-14-2-1",
+    "wch-riscv-gcc-12-2-0",
+]
+
+[runner.packages.x86_64]
+filename = "actions-runner-linux-x64-2.338.2.tar.gz"
+url = "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz"
+sha256 = "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40"
+
+[runner.packages.aarch64]
+filename = "actions-runner-linux-arm64-2.338.2.tar.gz"
+url = "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz"
+sha256 = "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945"
+
+[actions]
+allowed = ["actions_checkout", "actions_upload-artifact"]

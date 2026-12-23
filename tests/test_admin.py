@@ -2,7 +2,9 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -162,6 +164,160 @@ class AdminLifecycleTests(unittest.TestCase):
             patch.object(admin, "verify_key_fingerprint", return_value=None),
             patch.object(admin, "runner_asset", return_value={"filename": "actions-runner.tar.gz", "url": "https://github.com/actions/runner/x", "sha256": self.runner_sha}),
         )
+
+    def _install_two(self):
+        for patcher in self._patch_deps_and_keys():
+            self.enterContext(patcher)
+        admin.apply_bundle(
+            self.paths, self.ops, self.bundle,
+            images_dir=self.images_dir, keys_dir=self.keys_dir, deps_dir=self.deps_dir,
+            runner_package=self.runner_pkg, prefix="test-fw", slots=2,
+            token_provider=lambda slots: {s: "fixture" for s in slots},
+        )
+
+    def test_installed_archive_execstart_loads_local_module(self):
+        self._install_two()
+        unit = self.paths.systemd_dir / "omnibci-fw-archive@.service"
+        command = next(line.split("=", 1)[1] for line in unit.read_text().splitlines()
+                       if line.startswith("ExecStart="))
+        # Empty input reaches the receiver's header check without touching host archives.
+        proc = subprocess.run(shlex.split(command), cwd=self.paths.app, input=b"", capture_output=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b"Invalid header", proc.stderr, proc.stderr)
+        self.assertIn(str(self.paths.app / "fw_builder/publish.py").encode(), proc.stderr)
+
+    def test_partial_drain_timeout_restores_prior_runners(self):
+        self._install_two()
+        v2 = self._make_bundle("v1.0.1", "b" * 40)
+        admin.apply_bundle(self.paths, self.ops, v2)
+        original = self.ops.state.copy()
+        self.ops.fail_drain_slots.add("test-fw-01")
+        for change in (admin.apply_bundle, admin.rollback):
+            with self.subTest(change=change.__name__), self.assertRaisesRegex(RuntimeError, "Timed out"):
+                if change is admin.rollback:
+                    change(self.paths, self.ops)
+                else:
+                    change(self.paths, self.ops, self.bundle)
+            self.assertEqual(self.ops.state, original)
+            self.assertEqual((self.paths.app / "VERSION").read_text().strip(), "1.0.1")
+
+    def test_auxiliary_wait_failure_and_unchanged_apply_repair(self):
+        self._install_two()
+        original = self.ops.state.copy()
+        with patch.object(self.ops, "wait_for_aux_services_idle", side_effect=RuntimeError("busy")):
+            with self.assertRaisesRegex(RuntimeError, "busy"):
+                admin.apply_bundle(self.paths, self.ops, self._make_bundle("v1.0.1", "b" * 40))
+        self.assertEqual(self.ops.state, original)
+        self.ops.state["omnibci-fw-pool@test-fw-02.service"] = "inactive"
+        admin.apply_bundle(self.paths, self.ops, self.bundle)
+        self.assertEqual(self.ops.state, original)
+        self.assertEqual(len(self.ops.registered_calls), 2)
+
+    def test_replaced_image_rollback_rebuilds_identity(self):
+        self._install_two()
+        name = "ncs_v3.4.1.sif"
+        image = self.paths.images / name
+        old = image.read_bytes()
+        (self.images_dir / name).write_bytes(b"replacement")
+        original = self.ops.state.copy()
+
+        def check_restored():
+            self.assertEqual(image.read_bytes(), old)
+            entries = json.loads(self.paths.metadata.read_bytes())["images"]
+            for filename, entry in entries.items():
+                self.assertEqual(entry, admin.metadata_entry(self.paths.images / filename))
+            self.assertEqual(self.ops.state, original)
+
+        self.ops.fail_doctor_once = True
+        with patch.object(self.ops, "run_doctor", wraps=self.ops.run_doctor) as doctor:
+            with self.assertRaisesRegex(RuntimeError, "Simulated doctor"):
+                admin.apply_bundle(self.paths, self.ops, self.bundle, images_dir=self.images_dir)
+            self.assertEqual(doctor.call_count, 2)
+        check_restored()
+
+        admin.apply_bundle(self.paths, self.ops, self.bundle, images_dir=self.images_dir)
+        self.assertEqual(image.read_bytes(), b"replacement")
+        self.assertEqual((self.paths.previous / "images" / name).read_bytes(), old)
+        admin.rollback(self.paths, self.ops)
+        check_restored()
+
+    def test_drain_requires_reliable_unit_and_listener(self):
+        ops = admin.SystemOps(self.paths)
+        for state, procs in (("unknown", []), ("active", []), ("active", [(1, "runsvc.sh")]),
+                             ("active", [(2, "Runner.Listener"), (3, "Runner.Listener")])):
+            with (self.subTest(state=state, procs=procs),
+                  patch.object(ops, "unit_state", return_value=state),
+                  patch.object(ops, "cgroup_procs", return_value=procs),
+                  patch.object(ops, "disable_unit") as disable,
+                  patch.object(ops, "stop_unit_nowait") as stop,
+                  patch.object(admin.os, "pidfd_open") as signal_target):
+                with self.assertRaises(RuntimeError):
+                    ops.drain_and_stop_slot("test-fw-01", disable=True, timeout=1)
+                signal_target.assert_not_called()
+                stop.assert_not_called()
+                disable.assert_not_called()
+        for status, path in ((0, ""), (1, "/not-a-unit")):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], status, path)):
+                with self.assertRaises(RuntimeError):
+                    ops.cgroup_procs("test.service")
+
+    def test_listener_resumed_if_second_scan_fails(self):
+        ops = admin.SystemOps(self.paths)
+        with (patch.object(ops, "unit_state", return_value="active"),
+              patch.object(ops, "cgroup_procs", side_effect=[[(123, "/bin/Runner.Listener run")], []]),
+              patch.object(ops, "stop_unit_nowait") as stop,
+              patch.object(os, "pidfd_open", return_value=12),
+              patch.object(os, "close"),
+              patch.object(Path, "read_text", return_value="State:\tT (stopped)\n"),
+              patch.object(admin.signal, "pidfd_send_signal") as send):
+            with self.assertRaisesRegex(RuntimeError, "Listener changed"):
+                ops.drain_and_stop_slot("test-fw-01", disable=True, timeout=1)
+            self.assertEqual([c.args[1] for c in send.call_args_list],
+                             [admin.signal.SIGSTOP, admin.signal.SIGCONT])
+            stop.assert_not_called()
+
+    def test_unpacked_runner_can_retry_registration(self):
+        slot = "test-fw-01"
+        inst = self.paths.instances / slot
+        self.ops.ensure_slot_dirs(slot)
+        ops = admin.SystemOps(self.paths)
+        # Use real tar and bash with a fixture package. Never invoke runuser or GitHub.
+        fixture = self.root / "fixture"
+        (fixture / "bin").mkdir(parents=True)
+        for entry in ("bin/runsvc.sh", "config.sh"):
+            script = fixture / entry
+            script.write_text('#!/bin/bash\ntest "$1" = --version\n')
+            script.chmod(0o755)
+        with tarfile.open(self.runner_pkg, "w:gz") as tar:
+            for name in ("config.sh", "bin"):
+                tar.add(fixture / name, arcname=name)
+        run = subprocess.run
+
+        def as_test_user(argv, **kw):
+            return run(argv[argv.index("bash"):], **kw)
+
+        def attempt(token):
+            admin.reconcile_slots(self.paths, self.ops, {}, "test-fw", 1,
+                                  token_provider=lambda slots: {slot: token})
+
+        with (patch.object(ops, "ensure_slot_dirs"),
+              patch.object(self.ops, "unpack_runner", side_effect=ops.unpack_runner),
+              patch.object(admin, "ensure_runner_package", return_value=self.runner_pkg),
+              patch.object(subprocess, "run", side_effect=as_test_user)):
+            with patch.object(self.ops, "register_runner", side_effect=RuntimeError("expired token")):
+                with self.assertRaisesRegex(RuntimeError, "expired token"):
+                    attempt("expired")
+            self.assertFalse(admin._is_registered(self.paths, slot))
+            self.runner_pkg.unlink()  # A retry must not re-extract the package.
+            attempt("fresh")
+            self.assertTrue(admin._is_registered(self.paths, slot))
+            self.assertEqual(self.ops.registered_calls, [slot])
+            self.assertTrue(self.ops.unit_enabled("omnibci-fw-pool@test-fw-01.service"))
+            (inst / ".runner").unlink()
+            (inst / ".credentials").write_text("partial")
+            with self.assertRaisesRegex(ValueError, "Incomplete registration"):
+                ops.unpack_runner(slot, self.runner_pkg)
+            self.assertEqual((inst / ".credentials").read_text(), "partial")
 
     def test_fresh_install_lists_all_missing_inputs_at_once(self):
         with self.assertRaises(ValueError) as ctx:

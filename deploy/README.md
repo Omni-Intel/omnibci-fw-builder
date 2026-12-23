@@ -61,7 +61,7 @@ sudo ./deploy/apply.sh \
 
 - 离线节点可追加 `--runner-package /data/actions-runner-linux-x64-2.338.2.tar.gz`。
 - 若首装缺少任何必需输入，脚本会一次性列出全部缺项并中止。
-- 需要注册新 Runner 时，短期组织级注册令牌通过交互提示或标准输入传入，不写入参数、日志或配置。
+- 需要注册新 Runner 时，短期组织级注册令牌通过交互提示或标准输入传入，不写入参数、日志或配置。解包后若注册失败，可用新令牌重试原命令。若仅有部分注册文件，先核实实例身份，脚本会拒绝覆盖。
 
 ## 常规升级与镜像替换
 
@@ -85,7 +85,7 @@ sudo ./deploy/apply.sh --images /data/firmware-images
 ```
 
 - 安装器获取互斥锁，在空闲窗口原子替换 `app/` 或镜像并刷新 `images/.metadata.json`。
-- 版本、配置、单元和镜像均无变化时，只执行检查，不重启 Runner。
+- 程序、配置、单元和镜像均无变化时，检查目标实例状态。补启意外停止的实例，保持正常运行的实例不变。等待空闲超时会恢复本次操作已经停止的服务。
 - 升级保留 `pool.toml` 中的目标数量（包括 `0`）、已有注册凭据、编译缓存、私钥和历史归档。
 
 ## Runner 数量管理
@@ -118,7 +118,7 @@ sudo -u github-runner env FW_BUILDER_ARCHIVES=/var/lib/github-runner/projects \
 sudo fw-builder-admin rollback
 ```
 
-回退只恢复 `app/`、配套 systemd 单元（以及同轮替换前的镜像），保留当前 `pool.toml`、私钥、注册凭据、缓存和新产生的归档。
+安装器在 `.previous/` 中保留上一版 `app/`、配套 systemd 单元和本轮通过 `--images` 替换的旧镜像。请给镜像备份和临时副本预留磁盘空间。回退时按还原后的文件重新生成镜像元数据，`doctor` 通过后再恢复服务。回退保留当前 `pool.toml`、私钥、注册凭据、缓存和新产生的归档。
 
 ## 保留策略
 

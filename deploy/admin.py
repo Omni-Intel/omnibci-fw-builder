@@ -602,7 +602,7 @@ class SystemOps:
         if self.skip_systemd:
             return "inactive"
         res = subprocess.run(["systemctl", "show", unit, "-p", "ActiveState", "--value"], capture_output=True, text=True)
-        return res.stdout.strip() or "unknown"
+        return (res.stdout.strip() or "unknown") if res.returncode == 0 else "unknown"
 
     def unit_enabled(self, unit: str) -> bool:
         if self.skip_systemd:
@@ -618,6 +618,7 @@ class SystemOps:
             capture_output=True,
             text=True,
         )
+        res.check_returncode()
         return [line.split()[0] for line in res.stdout.splitlines() if line.strip()]
 
     def daemon_reload(self) -> None:
@@ -651,8 +652,8 @@ class SystemOps:
             return []
         res = subprocess.run(["systemctl", "show", unit, "-p", "ControlGroup", "--value"], capture_output=True, text=True)
         cg = res.stdout.strip()
-        if not cg:
-            return []
+        if res.returncode or not cg.startswith("/") or cg == "/":
+            raise RuntimeError(f"Cannot determine cgroup for {unit}")
         procs_file = Path("/sys/fs/cgroup") / cg.lstrip("/") / "cgroup.procs"
         if not procs_file.is_file():
             raise RuntimeError(f"Cannot read cgroup process list for {unit}: {procs_file}")
@@ -663,8 +664,10 @@ class SystemOps:
             pid = int(raw.strip())
             try:
                 cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
-            except OSError:
-                continue
+            except FileNotFoundError:
+                continue  # Process exited between the cgroup and /proc reads.
+            if not cmdline:
+                raise RuntimeError(f"Cannot identify process {pid} for {unit}")
             items.append((pid, cmdline))
         return items
 
@@ -685,7 +688,11 @@ class SystemOps:
         jobs_dir = self.paths.runtime_root / "runners" / slot / "jobs"
         if jobs_dir.is_dir() and any(jobs_dir.iterdir()):
             return "busy"
-        return "idle"
+        return "idle" if state == "active" and len(self._listeners(procs)) == 1 else "unknown"
+
+    @staticmethod
+    def _listeners(procs: list[tuple[int, str]]) -> list[int]:
+        return [pid for pid, cmd in procs if Path(cmd.partition(" ")[0]).name == "Runner.Listener"]
 
     def _wait_pid_exit(self, pid: int, timeout: float) -> None:
         remaining = max(0.0, timeout)
@@ -723,6 +730,8 @@ class SystemOps:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeError(f"Timed out waiting for {slot} to become idle; leaving it running")
+            if self.unit_state(unit) != "active":
+                raise RuntimeError(f"Cannot confirm active state for {slot}; refusing to stop")
             procs = self.cgroup_procs(unit)
             busy = [(pid, cmd) for pid, cmd in procs if any(m in cmd for m in BUSY_MARKERS)]
             jobs_dir = self.paths.runtime_root / "runners" / slot / "jobs"
@@ -733,34 +742,44 @@ class SystemOps:
             if has_jobs:
                 time.sleep(min(remaining, 0.2))
                 continue
-            listeners = [pid for pid, cmd in procs if "Runner.Listener" in cmd]
-            frozen: list[int] = []
+            listeners = self._listeners(procs)
+            if len(listeners) != 1:
+                raise RuntimeError(f"Cannot identify one listener for {slot}; refusing to stop")
+            pid = listeners[0]
+            # Signal only the identified process, even if it exits and its PID is reused.
+            fd = os.pidfd_open(pid)
             try:
-                for pid in listeners:
+                signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                try:
+                    # SIGSTOP is asynchronous. Confirm the listener is stopped before
+                    # checking for a worker that may have started since the first scan.
+                    while True:
+                        status = Path(f"/proc/{pid}/status").read_text()
+                        if re.search(r"^State:\s+T\b", status, re.MULTILINE):
+                            break
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError(f"Cannot confirm listener pause for {slot}")
+                        time.sleep(0.02)
+                    check_procs = self.cgroup_procs(unit)
+                    if self._listeners(check_procs) != listeners or self.unit_state(unit) != "active":
+                        raise RuntimeError(f"Listener changed for {slot}; refusing to stop")
+                    if any(m in cmd for _, cmd in check_procs for m in BUSY_MARKERS):
+                        continue
+                    if jobs_dir.is_dir() and any(jobs_dir.iterdir()):
+                        continue
+                    self.stop_unit_nowait(unit)
+                finally:
                     try:
-                        os.kill(pid, signal.SIGSTOP)
-                        frozen.append(pid)
+                        signal.pidfd_send_signal(fd, signal.SIGCONT)
                     except ProcessLookupError:
                         pass
-                # Re-verify no worker started in the race window before SIGSTOP.
-                check_procs = self.cgroup_procs(unit)
-                raced_busy = [pid for pid, cmd in check_procs if any(m in cmd for m in BUSY_MARKERS)]
-                raced_jobs = jobs_dir.is_dir() and any(jobs_dir.iterdir())
-                if raced_busy or raced_jobs:
-                    continue
-                if disable:
-                    self.disable_unit(unit)
-                self.stop_unit_nowait(unit)
-                time.sleep(0.05)
             finally:
-                for pid in frozen:
-                    try:
-                        os.kill(pid, signal.SIGCONT)
-                    except ProcessLookupError:
-                        pass
+                os.close(fd)
             stop_deadline = time.monotonic() + 60.0
             while time.monotonic() < stop_deadline:
                 if self.unit_state(unit) in ("inactive", "failed"):
+                    if disable:
+                        self.disable_unit(unit)
                     return
                 time.sleep(0.2)
             raise RuntimeError(f"Runner {slot} did not stop cleanly within 60s")
@@ -780,8 +799,10 @@ class SystemOps:
 
     def unpack_runner(self, slot: str, package: Path) -> None:
         inst = self.paths.instances / slot
-        if (inst / ".runner").exists() or (inst / ".credentials").exists():
+        if _is_registered(self.paths, slot):
             return
+        if (inst / ".runner").exists() or (inst / ".credentials").exists():
+            raise ValueError(f"Incomplete registration for {slot}; inspect its identity before retrying")
         self.ensure_slot_dirs(slot)
         if self.skip_account:
             return
@@ -793,7 +814,16 @@ class SystemOps:
             f"LD_LIBRARY_PATH={self.paths.lib}",
             f"ICU_DATA={self.paths.lib}",
             "bash", "-ec",
-            'cd "$1" && test ! -e bin && tar xzf "$2" -C "$1" && install -m 700 bin/runsvc.sh runsvc.sh && ./config.sh --version',
+            # config.sh can fail after extraction (e.g. expired token). Reuse
+            # the unpacked installation only if its entry points still work.
+            'cd "$1"\n'
+            'if [[ ! -e bin ]]; then\n'
+            '  tar xzf "$2"\n'
+            '  install -m 700 bin/runsvc.sh runsvc.sh\n'
+            'fi\n'
+            'test -x runsvc.sh\n'
+            'test -x config.sh\n'
+            './config.sh --version',
             "bash", str(inst), str(package),
         ]
         subprocess.run(cmd, check=True)
@@ -1003,6 +1033,48 @@ def _images_unchanged(paths: Paths, envs: dict, images_dir: Path | None) -> bool
     return True
 
 
+@dataclasses.dataclass
+class ServicePause:
+    """Track only live services; stopping a later slot can fail before any files change."""
+
+    ops: SystemOps
+    runners: list[str] = dataclasses.field(default_factory=list)
+    timer: bool = False
+    socket: bool = False
+
+    def stop(self, timeout: float) -> None:
+        active = self.ops.list_active_units("omnibci-fw-pool@*.service")
+        for unit in sorted(active, reverse=True):
+            slot = unit.removeprefix("omnibci-fw-pool@").removesuffix(".service")
+            self.runners.append(unit)
+            self.ops.drain_and_stop_slot(slot, disable=False, timeout=timeout)
+        self.timer = self.ops.unit_state("omnibci-fw-retention.timer") in ("active", "activating")
+        if self.timer:
+            self.ops.stop_unit_sync("omnibci-fw-retention.timer")
+        self.ops.wait_for_aux_services_idle(timeout)
+        self.socket = self.ops.unit_state("omnibci-fw-archive.socket") in ("active", "activating")
+        if self.socket:
+            self.ops.stop_unit_sync("omnibci-fw-archive.socket")
+
+    def resume(self) -> None:
+        units = ["omnibci-fw-archive.socket"] if self.socket else []
+        units.extend(reversed(self.runners))
+        if self.timer:
+            units.append("omnibci-fw-retention.timer")
+        failures = []
+        for unit in units:
+            try:
+                state = self.ops.unit_state(unit)
+                if state in ("inactive", "failed"):
+                    self.ops.start_unit(unit)
+                elif state not in ("active", "activating"):
+                    failures.append(f"{unit}: state {state}")
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                failures.append(f"{unit}: {exc}")
+        if failures:
+            raise RuntimeError("Could not resume services: " + ", ".join(failures))
+
+
 def _snapshot_previous(paths: Paths, stage_prev: Path) -> None:
     stage_prev.mkdir(parents=True)
     if paths.app.exists():
@@ -1019,7 +1091,7 @@ def _snapshot_previous(paths: Paths, stage_prev: Path) -> None:
         os.chmod(stage_prev / "pool.toml", 0o644)
 
 
-def _restore_previous(paths: Paths, sysops: SystemOps, saved_dir: Path, saved_images: Path | None = None) -> None:
+def _restore_previous(paths: Paths, sysops: SystemOps, saved_dir: Path) -> None:
     if (saved_dir / "app").is_dir():
         swap_tmp = paths.deploy_root / f".rollback-app-{os.getpid()}"
         if swap_tmp.exists():
@@ -1042,17 +1114,19 @@ def _restore_previous(paths: Paths, sysops: SystemOps, saved_dir: Path, saved_im
     if not paths.pool_toml.is_file() and (saved_dir / "pool.toml").is_file():
         shutil.copyfile(saved_dir / "pool.toml", paths.pool_toml)
         os.chmod(paths.pool_toml, 0o644)
-    if saved_images is not None and saved_images.is_dir():
-        for src in saved_images.iterdir():
-            if src.name == ".metadata.json":
-                shutil.copyfile(src, paths.metadata)
-                os.chmod(paths.metadata, 0o644)
-            elif src.is_file():
-                dst = paths.images / src.name
-                os.replace(src, dst)
-                os.chmod(dst, 0o444)
-                if os.name == "posix" and os.geteuid() == 0:
-                    os.chown(dst, 0, 0)
+    saved_images = saved_dir / "images"
+    if saved_images.is_dir() and (saved_dir / "app").is_dir():
+        # Copies have different inode and timestamps. Recompute identity only
+        # after the final rename, and leave rollback inputs intact for retries.
+        envs = load_toml(saved_dir / "app/config/environments.toml")["environments"]
+        entries = {}
+        for cfg in envs.values():
+            name = cfg["image"]
+            src = saved_images / name
+            dst = paths.images / name
+            digest = copy_image_file(src, dst) if src.is_file() else None
+            entries[name] = metadata_entry(dst, digest)
+        write_image_metadata(paths.images, entries)
     sysops.daemon_reload()
 
 
@@ -1205,6 +1279,14 @@ def apply_bundle(
             keys_missing = not all((paths.dev_keys / f"{p}-signing.pem").is_file() for p in KEY_PARTS)
             deps_missing = not paths.lib.is_dir() or not paths.actions.is_dir()
             slots_changed = existing_pool is None or eff_slots != existing_pool["slots"]
+            if not slots_changed:
+                for i in range(1, eff_slots + 1):
+                    name = slot_name(eff_prefix, i)
+                    unit = f"omnibci-fw-pool@{name}.service"
+                    if (not _is_registered(paths, name) or not sysops.unit_enabled(unit)
+                            or sysops.unit_state(unit) not in ("active", "activating")):
+                        slots_changed = True
+                        break
 
             if not any((app_changed, units_changed, images_changed, keys_missing, deps_missing, slots_changed)):
                 sysops.ensure_account(access)
@@ -1218,38 +1300,19 @@ def apply_bundle(
                 pkg_path = ensure_runner_package(paths, deps, runner_package)
                 tokens = token_provider(need_reg) if token_provider else _read_tokens(need_reg, from_stdin=token_stdin)
 
-            if deps_dir is not None and (deps_missing or not paths.lib.is_dir() or not paths.actions.is_dir()):
-                stage_lib_dir(deps_dir, stage_root / "lib")
-                stage_actions_dir(deps_dir, stage_root / "actions", deps["actions"]["allowed"])
-            elif deps_dir is not None and app_changed:
+            if deps_dir is not None and (deps_missing or app_changed):
                 stage_lib_dir(deps_dir, stage_root / "lib")
                 stage_actions_dir(deps_dir, stage_root / "actions", deps["actions"]["allowed"])
 
             # Pause live services during app/unit/image/dep swaps.
             need_full_stop = any((app_changed, units_changed, images_changed, keys_missing, deps_missing))
-            prev_active_runners: list[str] = []
-            prev_socket_active = False
-            prev_timer_enabled = False
-            prev_timer_active = False
+            pause = ServicePause(sysops)
             saved_prev = stage_root / "previous"
-            saved_images = stage_root / "old-images"
-            if need_full_stop:
-                active_units = sysops.list_active_units("omnibci-fw-pool@*.service")
-                prev_active_runners = [u.removeprefix("omnibci-fw-pool@").removesuffix(".service") for u in active_units]
-                prev_socket_active = sysops.unit_state("omnibci-fw-archive.socket") in ("active", "activating")
-                prev_timer_enabled = sysops.unit_enabled("omnibci-fw-retention.timer")
-                prev_timer_active = sysops.unit_state("omnibci-fw-retention.timer") in ("active", "activating")
-
-                for slot in sorted(prev_active_runners, reverse=True):
-                    sysops.drain_and_stop_slot(slot, disable=False, timeout=wait_timeout)
-                if prev_timer_active:
-                    sysops.stop_unit_sync("omnibci-fw-retention.timer")
-                sysops.wait_for_aux_services_idle(wait_timeout)
-                if prev_socket_active:
-                    sysops.stop_unit_sync("omnibci-fw-archive.socket")
-
+            saved_images = saved_prev / "images"
             mutated = False
             try:
+                if need_full_stop:
+                    pause.stop(wait_timeout)
                 sysops.ensure_account(access)
                 if need_full_stop:
                     _snapshot_previous(paths, saved_prev)
@@ -1296,8 +1359,6 @@ def apply_bundle(
                     # Images & metadata.
                     if images_changed:
                         saved_images.mkdir()
-                        if paths.metadata.is_file():
-                            shutil.copyfile(paths.metadata, saved_images / ".metadata.json")
                         paths.images.mkdir(parents=True, exist_ok=True)
                         os.chmod(paths.images, 0o755)
                         if os.name == "posix" and os.geteuid() == 0:
@@ -1320,7 +1381,8 @@ def apply_bundle(
                                     entries[sif] = old_entry
                                 else:
                                     if dst.is_file():
-                                        shutil.copyfile(dst, saved_images / sif)
+                                        # Do not expose a partial backup on ENOSPC.
+                                        copy_image_file(dst, saved_images / sif)
                                     digest = copy_image_file(src, dst)
                                     entries[sif] = metadata_entry(dst, digest=digest)
                             else:
@@ -1374,7 +1436,7 @@ def apply_bundle(
                 )
 
                 if need_full_stop:
-                    if prev_timer_enabled or prev_timer_active or existing_pool is None:
+                    if pause.timer or existing_pool is None:
                         sysops.start_unit("omnibci-fw-retention.timer", enable=True)
 
                 return {"status": "applied", "prefix": eff_prefix, "slots": eff_slots}
@@ -1382,22 +1444,10 @@ def apply_bundle(
                 if mutated:
                     restore_src = paths.previous if (paths.previous / "app").is_dir() and not saved_prev.exists() else saved_prev
                     if restore_src.is_dir():
-                        _restore_previous(paths, sysops, restore_src, saved_images if saved_images.is_dir() else None)
-                    if prev_socket_active:
-                        try:
-                            sysops.start_unit("omnibci-fw-archive.socket", enable=True)
-                        except subprocess.SubprocessError:
-                            pass
-                    for slot in prev_active_runners:
-                        try:
-                            sysops.start_unit(f"omnibci-fw-pool@{slot}.service", enable=False)
-                        except subprocess.SubprocessError:
-                            pass
-                    if prev_timer_active:
-                        try:
-                            sysops.start_unit("omnibci-fw-retention.timer", enable=prev_timer_enabled)
-                        except subprocess.SubprocessError:
-                            pass
+                        _restore_previous(paths, sysops, restore_src)
+                        if (restore_src / "app").is_dir():
+                            sysops.run_doctor()
+                pause.resume()
                 raise
         finally:
             shutil.rmtree(stage_root, ignore_errors=True)
@@ -1410,12 +1460,12 @@ def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -
         raise ValueError("No previous version available to roll back")
     lock_fd = _lock_ctx(paths.lock_file)
     try:
-        active_units = sysops.list_active_units("omnibci-fw-pool@*.service")
-        prev_runners = [u.removeprefix("omnibci-fw-pool@").removesuffix(".service") for u in active_units]
-        for slot in sorted(prev_runners, reverse=True):
-            sysops.drain_and_stop_slot(slot, disable=False, timeout=wait_timeout)
-        sysops.wait_for_aux_services_idle(wait_timeout)
-        sysops.stop_unit_sync("omnibci-fw-archive.socket")
+        pause = ServicePause(sysops)
+        try:
+            pause.stop(wait_timeout)
+        except BaseException:
+            pause.resume()
+            raise
 
         _restore_previous(paths, sysops, paths.previous)
         sysops.run_doctor()
@@ -1424,7 +1474,8 @@ def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -
         if pool is not None:
             for i in range(1, pool["slots"] + 1):
                 sysops.start_unit(f"omnibci-fw-pool@{slot_name(pool['prefix'], i)}.service", enable=True)
-        sysops.start_unit("omnibci-fw-retention.timer", enable=True)
+        if pause.timer:
+            sysops.start_unit("omnibci-fw-retention.timer")
         return {"status": "rolled_back", "pool": pool}
     finally:
         release_lock(lock_fd)

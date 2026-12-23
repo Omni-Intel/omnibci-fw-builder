@@ -1,1 +1,1 @@
-/var/lib/github-runner/app:/usr/local/bin:/usr/bin:/bin
+/opt/omnibci-fw-builder/app:/usr/local/bin:/usr/bin:/bin

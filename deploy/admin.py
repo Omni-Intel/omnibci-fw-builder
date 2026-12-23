@@ -41,7 +41,7 @@ SHA256_RE = re.compile(r"[0-9a-f]{64}")
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 TAG_RE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
-BUSY_MARKERS = ("Runner.Worker", "_update.sh", "SelfUpdate", "fw-builder", "apptainer")
+BUSY_MARKERS = ("Runner.Worker", "_update.sh", "SelfUpdate", "apptainer")
 MIN_FREE_DISK_BYTES = 10 << 30
 MIN_MEM_PER_SLOT_BYTES = 4 << 30
 SERVICE_USER = "github-runner"
@@ -50,9 +50,20 @@ SERVICE_USER = "github-runner"
 @dataclasses.dataclass(frozen=True)
 class Paths:
     deploy_root: Path = Path("/opt/omnibci-fw-builder")
-    runtime_root: Path = Path("/var/lib/github-runner")
     systemd_dir: Path = Path("/etc/systemd/system")
     bin_dir: Path = Path("/usr/local/bin")
+
+    @property
+    def runtime_root(self) -> Path:
+        return self.deploy_root / "runtime"
+
+    @property
+    def cache(self) -> Path:
+        return self.deploy_root / "cache"
+
+    @property
+    def projects(self) -> Path:
+        return self.deploy_root / "projects"
 
     @property
     def app(self) -> Path:
@@ -480,6 +491,87 @@ def release_lock(fd: int) -> None:
         os.close(fd)
 
 
+def node_access(paths: Paths, bundled: dict) -> dict:
+    override = paths.deploy_root / "access.toml"
+    ensure_no_symlink(override)
+    if not override.exists():
+        return bundled
+    info = override.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o022:
+        raise ValueError("Expected a root-owned, read-only node access policy")
+    return load_toml(override)["repositories"]
+
+
+def cache_pairs(projects: dict, envs: dict) -> set[tuple[str, str]]:
+    if not projects:
+        raise ValueError("Missing repository allowlist")
+    pairs = set()
+    for project, policy in projects.items():
+        for name in (project, *policy["environments"]):
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", name):
+                raise ValueError(f"Invalid project or environment: {name!r}")
+        for env in policy["environments"]:
+            cfg = envs.get(env, {})
+            size = cfg.get("cache_max_size", "1G")
+            if (type(cfg.get("cache")) is not bool or not isinstance(size, str)
+                    or not re.fullmatch(r"[1-9][0-9]*[KMG]", size)):
+                raise ValueError(f"Invalid cache policy for {env}")
+            if cfg["cache"]:
+                pairs.add((project, env))
+    return pairs
+
+
+def manage_cache(paths: Paths, action: str, project: str | None = None) -> list[dict]:
+    """Only clean idle environment directories. Keep active lock inodes stable."""
+    if action not in ("status", "clean", "prune"):
+        raise ValueError("Unknown cache operation")
+    access = node_access(paths, load_toml(paths.app / "config/access.toml")["repositories"])
+    enabled = cache_pairs(access, load_toml(paths.app / "config/environments.toml")["environments"])
+    ensure_no_symlink(paths.cache)
+    report = []
+    for parent in sorted(paths.cache.iterdir()):
+        if project is not None and project != parent.name:
+            continue
+        ensure_no_symlink(parent)
+        for leaf in sorted(parent.iterdir()):
+            ensure_no_symlink(leaf)
+            current = (parent.name, leaf.name) in enabled
+            entry = dict(project=parent.name, environment=leaf.name, configured=current)
+            report.append(entry)
+            fd = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    entry["state"] = "busy"
+                    continue
+                if action == "status" or (action == "prune" and current):
+                    entry["state"] = "idle"
+                    if action == "status":
+                        entry["bytes"] = sum(p.lstat().st_size for p in leaf.rglob("*")
+                                             if not p.is_symlink() and p.is_file())
+                    continue
+                for child in leaf.iterdir():
+                    if not child.is_symlink() and child.is_dir():
+                        shutil.rmtree(child)
+                    else:
+                        child.unlink()
+                if not current:
+                    leaf.rmdir()
+                entry["state"] = "cleaned"
+            finally:
+                os.close(fd)
+    return report
+
+
+def busy_process(cmdline: str) -> bool:
+    # All instance executables now live below omnibci-fw-builder. Match the
+    # builder script as a path component, not as part of the installation root.
+    return any(marker in cmdline for marker in BUSY_MARKERS) or any(
+        Path(arg).name == "fw-builder" for arg in cmdline.split()
+    )
+
+
 class SystemOps:
     """Wrapper over host account, systemd, cgroup, and runner operations."""
 
@@ -489,11 +581,10 @@ class SystemOps:
         self.skip_account = skip_account
         self.skip_doctor = skip_doctor
 
-    def ensure_account(self, projects: dict) -> None:
+    def ensure_account(self, projects: dict, envs: dict) -> None:
         if self.skip_account:
             return
         shell = shutil.which("nologin") or "/usr/sbin/nologin"
-        runtime = str(self.paths.runtime_root)
         try:
             pw = pwd.getpwnam(SERVICE_USER)
         except KeyError:
@@ -502,34 +593,38 @@ class SystemOps:
                 raise ValueError("Existing github-runner group without user; check ownership")
             except KeyError:
                 pass
-            if self.paths.runtime_root.exists() or self.paths.runtime_root.is_symlink():
+            if any(d.exists() or d.is_symlink() for d in (self.paths.runtime_root, self.paths.cache, self.paths.projects)):
                 raise ValueError("Existing runtime root without github-runner user; check ownership")
             subprocess.run(
-                ["useradd", "--system", "--user-group", "--home-dir", runtime, "--no-create-home", "--shell", shell, SERVICE_USER],
+                ["useradd", "--system", "--user-group", "--home-dir", "/nonexistent", "--no-create-home", "--shell", shell, SERVICE_USER],
                 check=True,
             )
             subprocess.run(["passwd", "-l", SERVICE_USER], check=True)
             pw = pwd.getpwnam(SERVICE_USER)
-        if pw.pw_dir != runtime or pw.pw_uid == 0 or pw.pw_gid == 0:
+        if Path(pw.pw_shell).name != "nologin" or pw.pw_uid == 0 or pw.pw_gid == 0:
             raise ValueError("Unexpected github-runner account configuration")
-        self.paths.runtime_root.mkdir(parents=True, exist_ok=True)
-        ensure_no_symlink(self.paths.runtime_root)
-        os.chown(self.paths.runtime_root, 0, pw.pw_gid)
-        os.chmod(self.paths.runtime_root, 0o750)
-        for sub in ("runners", "cache", "projects"):
-            d = self.paths.runtime_root / sub
-            ensure_no_symlink(d)
-            d.mkdir(exist_ok=True)
-            os.chown(d, 0, pw.pw_gid)
-            os.chmod(d, 0o750)
+        for d in (self.paths.runtime_root, self.paths.cache, self.paths.projects):
+            self._ensure_parent(d, pw.pw_gid)
         for project in projects:
-            proj_dir = self.paths.runtime_root / "projects" / project
+            proj_dir = self.paths.projects / project
             self._ensure_private_runner_dir(proj_dir, pw.pw_uid, pw.pw_gid)
             archive_dir = proj_dir / "archive"
             ensure_no_symlink(archive_dir)
             archive_dir.mkdir(exist_ok=True)
             os.chown(archive_dir, pw.pw_uid, pw.pw_gid)
             os.chmod(archive_dir, 0o700)
+
+        for project, env in cache_pairs(projects, envs):
+            parent = self.paths.cache / project
+            self._ensure_parent(parent, pw.pw_gid)
+            self._ensure_private_runner_dir(parent / env, pw.pw_uid, pw.pw_gid)
+
+    @staticmethod
+    def _ensure_parent(path: Path, gid: int) -> None:
+        ensure_no_symlink(path)
+        path.mkdir(exist_ok=True)
+        os.chown(path, 0, gid)
+        os.chmod(path, 0o750)
 
     def _ensure_private_runner_dir(self, path: Path, uid: int, gid: int) -> None:
         ensure_no_symlink(path)
@@ -547,12 +642,11 @@ class SystemOps:
             for d in (
                 self.paths.instances / slot / "_work",
                 self.paths.instances / slot / "_diag",
-                self.paths.runtime_root / "runners" / slot / "work",
-                self.paths.runtime_root / "runners" / slot / "diag",
-                self.paths.runtime_root / "runners" / slot / "home",
-                self.paths.runtime_root / "runners" / slot / "jobs",
-                self.paths.runtime_root / "runners" / slot / "runner",
-                self.paths.runtime_root / "cache" / slot,
+                self.paths.runtime_root / slot / "work",
+                self.paths.runtime_root / slot / "diag",
+                self.paths.runtime_root / slot / "home",
+                self.paths.runtime_root / slot / "jobs",
+                self.paths.runtime_root / slot / "runner",
             ):
                 d.mkdir(parents=True, exist_ok=True)
             return
@@ -569,7 +663,7 @@ class SystemOps:
             d.mkdir(exist_ok=True)
             os.chown(d, pw.pw_uid, pw.pw_gid)
             os.chmod(d, 0o700)
-        run_dir = self.paths.runtime_root / "runners" / slot
+        run_dir = self.paths.runtime_root / slot
         self._ensure_private_runner_dir(run_dir, pw.pw_uid, pw.pw_gid)
         for sub in ("work", "diag", "home", "jobs", "runner"):
             d = run_dir / sub
@@ -577,7 +671,6 @@ class SystemOps:
             d.mkdir(exist_ok=True)
             os.chown(d, pw.pw_uid, pw.pw_gid)
             os.chmod(d, 0o700)
-        self._ensure_private_runner_dir(self.paths.runtime_root / "cache" / slot, pw.pw_uid, pw.pw_gid)
 
     def check_resources_for_slots(self, slots: int) -> None:
         if slots == 0:
@@ -683,9 +776,9 @@ class SystemOps:
         for _, cmdline in procs:
             if "_update.sh" in cmdline or "SelfUpdate" in cmdline:
                 return "updating"
-            if any(marker in cmdline for marker in BUSY_MARKERS):
+            if busy_process(cmdline):
                 return "busy"
-        jobs_dir = self.paths.runtime_root / "runners" / slot / "jobs"
+        jobs_dir = self.paths.runtime_root / slot / "jobs"
         if jobs_dir.is_dir() and any(jobs_dir.iterdir()):
             return "busy"
         return "idle" if state == "active" and len(self._listeners(procs)) == 1 else "unknown"
@@ -733,8 +826,8 @@ class SystemOps:
             if self.unit_state(unit) != "active":
                 raise RuntimeError(f"Cannot confirm active state for {slot}; refusing to stop")
             procs = self.cgroup_procs(unit)
-            busy = [(pid, cmd) for pid, cmd in procs if any(m in cmd for m in BUSY_MARKERS)]
-            jobs_dir = self.paths.runtime_root / "runners" / slot / "jobs"
+            busy = [(pid, cmd) for pid, cmd in procs if busy_process(cmd)]
+            jobs_dir = self.paths.runtime_root / slot / "jobs"
             has_jobs = jobs_dir.is_dir() and any(jobs_dir.iterdir())
             if busy:
                 self._wait_pid_exit(busy[0][0], min(remaining, 30.0))
@@ -763,7 +856,7 @@ class SystemOps:
                     check_procs = self.cgroup_procs(unit)
                     if self._listeners(check_procs) != listeners or self.unit_state(unit) != "active":
                         raise RuntimeError(f"Listener changed for {slot}; refusing to stop")
-                    if any(m in cmd for _, cmd in check_procs for m in BUSY_MARKERS):
+                    if any(busy_process(cmd) for _, cmd in check_procs):
                         continue
                     if jobs_dir.is_dir() and any(jobs_dir.iterdir()):
                         continue
@@ -806,7 +899,7 @@ class SystemOps:
         self.ensure_slot_dirs(slot)
         if self.skip_account:
             return
-        run_dir = self.paths.runtime_root / "runners" / slot
+        run_dir = self.paths.runtime_root / slot
         cmd = [
             "runuser", "-u", SERVICE_USER, "--", "env", "-i",
             "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
@@ -836,8 +929,7 @@ class SystemOps:
         url = runner_cfg["organization_url"]
         group = runner_cfg["group"]
         inst = self.paths.instances / slot
-        run_dir = self.paths.runtime_root / "runners" / slot
-        cache_dir = self.paths.runtime_root / "cache" / slot
+        run_dir = self.paths.runtime_root / slot
         # Register using the exact same private mount view as omnibci-fw-pool@.service.
         cmd = [
             "systemd-run", "--pipe", "--wait", "--quiet",
@@ -849,13 +941,13 @@ class SystemOps:
             "-p", "PrivateTmp=yes",
             "-p", "NoNewPrivileges=yes",
             "-p", f"TemporaryFileSystem={self.paths.runtime_root}:ro /run:ro {self.paths.instances}:ro",
-            "-p", f"BindPaths={run_dir} {cache_dir}",
+            "-p", f"BindPaths={run_dir}",
             "-p", f"BindPaths={inst}:{run_dir / 'runner'}",
             "-p", f"BindPaths={run_dir / 'work'}:{run_dir / 'runner/_work'}",
             "-p", f"BindPaths={run_dir / 'diag'}:{run_dir / 'runner/_diag'}",
-            "-p", f"BindReadOnlyPaths={self.paths.app}:{self.paths.runtime_root / 'app'}",
+            "-p", f"InaccessiblePaths={self.paths.projects} {self.paths.cache} {self.paths.keys}",
             "/usr/bin/env", "-i",
-            "PATH=/var/lib/github-runner/app:/usr/local/bin:/usr/bin:/bin",
+            f"PATH={self.paths.app}:/usr/local/bin:/usr/bin:/bin",
             "LANG=C.UTF-8",
             f"HOME={run_dir / 'home'}",
             f"LD_LIBRARY_PATH={self.paths.lib}",
@@ -881,7 +973,7 @@ class SystemOps:
         inst = self.paths.instances / slot
         if not (inst / "config.sh").is_file():
             return "not-installed"
-        run_dir = self.paths.runtime_root / "runners" / slot
+        run_dir = self.paths.runtime_root / slot
         cmd = [
             "runuser", "-u", SERVICE_USER, "--", "env", "-i",
             "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
@@ -969,6 +1061,8 @@ def _check_missing_inputs(
     missing: list[str] = []
     version, revision, envs, dev_pins, deps, access = verify_bundle(bundle)
     del version, revision
+    access = node_access(paths, access)
+    cache_pairs(access, envs)  # Reject invalid policy paths before any service is stopped.
     for env_name, cfg in envs.items():
         sif_name = cfg["image"]
         src = (images_dir / sif_name) if images_dir else None
@@ -1289,7 +1383,7 @@ def apply_bundle(
                         break
 
             if not any((app_changed, units_changed, images_changed, keys_missing, deps_missing, slots_changed)):
-                sysops.ensure_account(access)
+                sysops.ensure_account(access, envs)
                 sysops.run_doctor()
                 return {"status": "unchanged", "prefix": eff_prefix, "slots": eff_slots}
 
@@ -1313,7 +1407,7 @@ def apply_bundle(
             try:
                 if need_full_stop:
                     pause.stop(wait_timeout)
-                sysops.ensure_account(access)
+                sysops.ensure_account(access, envs)
                 if need_full_stop:
                     _snapshot_previous(paths, saved_prev)
                     mutated = True
@@ -1577,7 +1671,6 @@ def main(argv: list[str] | None = None) -> int:
 
     def add_common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--deploy-root", type=Path, default=Path("/opt/omnibci-fw-builder"))
-        p.add_argument("--runtime-root", type=Path, default=Path("/var/lib/github-runner"))
         p.add_argument("--systemd-dir", type=Path, default=Path("/etc/systemd/system"))
         p.add_argument("--bin-dir", type=Path, default=Path("/usr/local/bin"))
         p.add_argument("--skip-systemd", action="store_true", help=argparse.SUPPRESS)
@@ -1603,6 +1696,11 @@ def main(argv: list[str] | None = None) -> int:
     p_scale.add_argument("--wait-timeout", type=float, default=1800.0)
     p_scale.add_argument("--token-stdin", action="store_true")
 
+    p_cache = sub.add_parser("cache")
+    add_common(p_cache)
+    p_cache.add_argument("action", choices=("status", "clean", "prune"))
+    p_cache.add_argument("--project")
+
     p_status = sub.add_parser("status")
     add_common(p_status)
     p_status.add_argument("--json", action="store_true")
@@ -1622,7 +1720,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     paths = Paths(
         deploy_root=args.deploy_root.resolve(),
-        runtime_root=args.runtime_root.resolve(),
         systemd_dir=args.systemd_dir.resolve(),
         bin_dir=args.bin_dir.resolve(),
     )
@@ -1670,6 +1767,12 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 release_lock(lock_fd)
             print(json.dumps({"prefix": pool["prefix"], "slots": args.slots}, indent=2))
+        elif args.command == "cache":
+            lock_fd = _lock_ctx(paths.lock_file)
+            try:
+                print(json.dumps(manage_cache(paths, args.action, args.project), indent=2))
+            finally:
+                release_lock(lock_fd)
         elif args.command == "status":
             report = status_report(paths, sysops)
             if args.json:
@@ -1690,12 +1793,12 @@ def main(argv: list[str] | None = None) -> int:
                     )
         elif args.command == "check":
             sysops.run_doctor()
-            env = dict(os.environ, FW_BUILDER_ARCHIVES=str(paths.runtime_root / "projects"))
+            env = dict(os.environ, FW_BUILDER_ARCHIVES=str(paths.projects))
             if not sysops.skip_account:
                 subprocess.run(
                     [
                         "runuser", "-u", SERVICE_USER, "--",
-                        "env", f"FW_BUILDER_ARCHIVES={paths.runtime_root / 'projects'}",
+                        "env", f"FW_BUILDER_ARCHIVES={paths.projects}",
                         "python3", "-EBs", "-m", "fw_builder.retention",
                     ],
                     cwd=str(paths.app),

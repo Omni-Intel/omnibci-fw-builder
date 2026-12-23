@@ -21,6 +21,8 @@ from .config import (
     POOL_CONFIG,
     PROJECTS,
     RESOURCES,
+    PROJECTS_ROOT,
+    CACHE_ROOT,
     RUNTIME_ROOT,
     SHA256_RE,
     image_identity,
@@ -121,6 +123,8 @@ def run_doctor() -> None:
     _check_dir(DEPLOY_ROOT, mode=0o755)
     _check_dir(DEPLOY_ROOT / "app", mode=0o755)
     _check_dir(IMAGES, mode=0o755)
+    for path in (RUNTIME_ROOT, CACHE_ROOT, PROJECTS_ROOT):
+        _check_dir(path, mode=0o750, group="github-runner")
     if POOL_CONFIG.exists() or POOL_CONFIG.is_symlink():
         pool = pool_config(POOL_CONFIG)
         print(f"pool {pool['prefix']} slots={pool['slots']} OK")
@@ -179,7 +183,7 @@ def main():
     actions.add_parser("archive").add_argument("--name", required=True)
     actions.add_parser("verify").add_argument("path", type=Path)
     history = actions.add_parser("history")
-    history.add_argument("--root", type=Path, default=RUNTIME_ROOT / "projects")
+    history.add_argument("--root", type=Path, default=PROJECTS_ROOT)
     history.add_argument("--limit", type=int, default=20)
     argv = sys.argv[1:]
     pos = argv.index("--") if argv[:1] == ["exec"] and "--" in argv else len(argv)

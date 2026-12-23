@@ -24,7 +24,7 @@ steps:
 ## 执行环境
 
 - `fw-builder env list`、`fw-builder env inspect ncs-v3.4.1`、`fw-builder version`、`fw-builder doctor` 可在节点查询配置。执行及发布命令要求 Runner 任务身份。
-- `exec <环境> [选项] -- <命令> [参数...]` 逐个传递参数。默认断网，不继承宿主凭据，在只读 `/src` 执行，转交退出状态。任务内多次调用共享 `/build`、`/out`。每次创建私有 HOME 和临时目录。缓存策略由管理员配置。
+- `exec <环境> [选项] -- <命令> [参数...]` 逐个传递参数。默认断网，不继承宿主凭据，在只读 `/src` 执行，转交退出状态。任务内多次调用共享 `/build`、`/out`。每次创建私有 HOME 和临时目录。启用持久缓存的环境按项目和工具链共享本机 ccache，容器路径为 `/ccache`。各实例的 HOME、工作区和产物相互独立。
 - 环境变量前缀为 `FW_BUILDER_`。提供 `SOURCE_DIR`、`BUILD_DIR`、`OUTPUT_DIR`、`CACHE_DIR`、`JOBS`、`ENV`、`COMMIT`、`REPOSITORY`、`RUN_ID`、`RUN_ATTEMPT`、`RUNNER`、`REVISION`、`IMAGE_SHA256`。
 - `FW_BUILDER_IMAGE_SHA256` 由节点依据实际使用的镜像计算并经本机元数据缓存校对，用于归档追溯。同一任务从执行、验证到归档若检测到镜像变化，会拒绝混用输入并要求重试。
 - 默认不挂载秘密资源。仅构建步骤显式使用 `--with-secrets`，该步骤禁止输出原始编译日志。验证步骤用 `--verify`，无私钥、全新编译目录及缓存、只读产物。前后清单必须一致，再次执行会使旧验证失效。

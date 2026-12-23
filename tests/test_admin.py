@@ -31,21 +31,23 @@ class FakeSysOps:
         self.fail_drain_slots: set[str] = set()
         self.reloaded = 0
 
-    def ensure_account(self, projects: dict) -> None:
+    def ensure_account(self, projects: dict, envs: dict) -> None:
         self.paths.runtime_root.mkdir(parents=True, exist_ok=True)
+        self.paths.cache.mkdir(exist_ok=True)
+        for project, env in admin.cache_pairs(projects, envs):
+            (self.paths.cache / project / env).mkdir(parents=True, exist_ok=True)
         for p in projects:
-            (self.paths.runtime_root / "projects" / p / "archive").mkdir(parents=True, exist_ok=True)
+            (self.paths.projects / p / "archive").mkdir(parents=True, exist_ok=True)
 
     def ensure_slot_dirs(self, slot: str) -> None:
         for d in (
             self.paths.instances / slot / "_work",
             self.paths.instances / slot / "_diag",
-            self.paths.runtime_root / "runners" / slot / "work",
-            self.paths.runtime_root / "runners" / slot / "diag",
-            self.paths.runtime_root / "runners" / slot / "home",
-            self.paths.runtime_root / "runners" / slot / "jobs",
-            self.paths.runtime_root / "runners" / slot / "runner",
-            self.paths.runtime_root / "cache" / slot,
+            self.paths.runtime_root / slot / "work",
+            self.paths.runtime_root / slot / "diag",
+            self.paths.runtime_root / slot / "home",
+            self.paths.runtime_root / slot / "jobs",
+            self.paths.runtime_root / slot / "runner",
         ):
             d.mkdir(parents=True, exist_ok=True)
 
@@ -121,7 +123,6 @@ class AdminLifecycleTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.paths = admin.Paths(
             deploy_root=self.root / "opt/omnibci-fw-builder",
-            runtime_root=self.root / "var/lib/github-runner",
             systemd_dir=self.root / "etc/systemd/system",
             bin_dir=self.root / "usr/local/bin",
         )
@@ -174,6 +175,48 @@ class AdminLifecycleTests(unittest.TestCase):
             runner_package=self.runner_pkg, prefix="test-fw", slots=2,
             token_provider=lambda slots: {s: "fixture" for s in slots},
         )
+
+    def test_shared_cache_survives_scale_upgrade_and_prunes_only_idle_data(self):
+        from fw_builder.runtime import cache_lease
+
+        self._install_two()
+        p = self.paths
+        self.assertEqual(p.runtime_root, p.deploy_root / "runtime")
+        self.assertTrue((p.projects / "bciband/archive").is_dir())
+        self.assertEqual({d.name for d in p.cache.iterdir()}, {"esp32", "esp32-v2", "stm32-wifi"})
+        env = "esp-idf-v6.1.1"
+        cache = p.cache / "esp32" / env
+        other = p.cache / "esp32-v2" / env
+        for leaf in (cache, other):
+            (leaf / "marker").write_bytes(b"obj")
+        admin.apply_bundle(p, self.ops, self.bundle, slots=0)
+        admin.apply_bundle(p, self.ops, self._make_bundle("v1.0.1", "c" * 40), slots=2)
+        admin.rollback(p, self.ops)
+        self.assertEqual(admin.manage_cache(p, "status", "esp32")[0]["bytes"], 3)
+        with cache_lease(cache), cache_lease(cache):
+            self.assertEqual(admin.manage_cache(p, "clean", "esp32")[0]["state"], "busy")
+        retired = p.cache / "esp32" / "old-version"
+        retired.mkdir()
+        (retired / "marker").touch()
+        with cache_lease(retired):
+            admin.manage_cache(p, "prune")
+            self.assertTrue(retired.exists())
+        admin.manage_cache(p, "prune")
+        self.assertFalse(retired.exists())
+        self.assertTrue((cache / "marker").exists())
+        admin.manage_cache(p, "clean", "esp32")
+        self.assertFalse((cache / "marker").exists())
+        self.assertTrue((other / "marker").exists())
+        self.assertTrue(cache.is_dir())
+        (p.cache / "esp32/linked").symlink_to(other)
+        with self.assertRaises(ValueError):
+            admin.manage_cache(p, "prune")
+        self.assertTrue((other / "marker").exists())
+
+    def test_cache_policy_requires_safe_names(self):
+        for key, env in (("../keys", "valid"), ("valid", "../keys")):
+            with self.assertRaisesRegex(ValueError, "Invalid project"):
+                admin.cache_pairs({key: {"environments": [env]}}, {env: {"cache": True}})
 
     def test_installed_archive_execstart_loads_local_module(self):
         self._install_two()

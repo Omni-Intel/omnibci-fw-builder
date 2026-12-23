@@ -64,7 +64,7 @@ def clean_slot(root: Path) -> None:
 def guard(*, completed: bool = False) -> None:
     if not completed:
         job_project()
-    root = RUNTIME_ROOT / "runners" / slot()
+    root = RUNTIME_ROOT / slot()
     clean_slot(root)
     if not completed:
         # Create the repository work directory before the runner enters job steps.

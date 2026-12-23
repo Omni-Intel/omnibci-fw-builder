@@ -10,16 +10,16 @@ StartLimitBurst=5
 Type=simple
 User=github-runner
 Group=github-runner
-WorkingDirectory=/var/lib/github-runner/runners/%i/runner
-ExecStartPre=/usr/bin/test -x /var/lib/github-runner/app/fw-builder
+WorkingDirectory=/opt/omnibci-fw-builder/runtime/%i/runner
+ExecStartPre=/usr/bin/test -x /opt/omnibci-fw-builder/app/fw-builder
 ExecStartPre=/usr/bin/test ! -e /run/docker.sock
-ExecStartPre=/usr/bin/test ! -e /var/lib/github-runner/.ssh
+ExecStartPre=/usr/bin/test ! -e /opt/omnibci-fw-builder/runtime/%i/home/.ssh
 ExecStart=/usr/bin/env -i \
-    PATH=/var/lib/github-runner/app:/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
-    HOME=/var/lib/github-runner/runners/%i/home \
+    PATH=/opt/omnibci-fw-builder/app:/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+    HOME=/opt/omnibci-fw-builder/runtime/%i/home \
     ICU_DATA=/opt/omnibci-fw-builder/lib \
     LD_LIBRARY_PATH=/opt/omnibci-fw-builder/lib \
-    FW_BUILDER_ROOT=/var/lib/github-runner \
+    FW_BUILDER_ROOT=/opt/omnibci-fw-builder \
     FW_BUILDER_SLOT=%i \
     ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/omnibci-fw-builder/actions \
     ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/omnibci-fw-builder/app/deploy/hooks/guard.sh \
@@ -40,18 +40,17 @@ PrivatePIDs=yes
 PrivateDevices=yes
 DeviceAllow=/dev/fuse rw
 BindPaths=/dev/fuse
-# Mask sibling runner instances and expose only this slot's state and instance.
-TemporaryFileSystem=/var/lib/github-runner:ro /run:ro /opt/omnibci-fw-builder/runner/instances:ro
-BindPaths=/var/lib/github-runner/runners/%i /var/lib/github-runner/cache/%i
-BindPaths=/opt/omnibci-fw-builder/runner/instances/%i:/var/lib/github-runner/runners/%i/runner
-BindPaths=/var/lib/github-runner/runners/%i/work:/var/lib/github-runner/runners/%i/runner/_work
-BindPaths=/var/lib/github-runner/runners/%i/diag:/var/lib/github-runner/runners/%i/runner/_diag
+# Only this slot can see its runtime and identity. All slots share the project caches.
+TemporaryFileSystem=/opt/omnibci-fw-builder/runtime:ro /run:ro /opt/omnibci-fw-builder/runner/instances:ro
+BindPaths=/opt/omnibci-fw-builder/runtime/%i /opt/omnibci-fw-builder/cache
+BindPaths=/opt/omnibci-fw-builder/runner/instances/%i:/opt/omnibci-fw-builder/runtime/%i/runner
+BindPaths=/opt/omnibci-fw-builder/runtime/%i/work:/opt/omnibci-fw-builder/runtime/%i/runner/_work
+BindPaths=/opt/omnibci-fw-builder/runtime/%i/diag:/opt/omnibci-fw-builder/runtime/%i/runner/_diag
 # runsvc.sh restores the registration-time .path before starting the worker.
-BindReadOnlyPaths=/opt/omnibci-fw-builder/app/deploy/hooks/runner.path:/var/lib/github-runner/runners/%i/runner/.path
+BindReadOnlyPaths=/opt/omnibci-fw-builder/app/deploy/hooks/runner.path:/opt/omnibci-fw-builder/runtime/%i/runner/.path
 BindReadOnlyPaths=/run/fw-builder.sock
 BindReadOnlyPaths=/opt/omnibci-fw-builder/keys/development
-BindReadOnlyPaths=/opt/omnibci-fw-builder/app:/var/lib/github-runner/app
-InaccessiblePaths=-/mnt -/srv -/media
+InaccessiblePaths=/opt/omnibci-fw-builder/projects -/mnt -/srv -/media
 RestrictSUIDSGID=yes
 LimitCORE=0
 CPUQuota=1200%

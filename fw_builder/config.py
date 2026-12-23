@@ -12,7 +12,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config" if (ROOT / "config/access.toml").is_file() else Path(sys.prefix) / "etc/fw-builder"
 DEPLOY_ROOT = Path("/opt/omnibci-fw-builder")
-RUNTIME_ROOT = Path("/var/lib/github-runner")
+RUNTIME_ROOT = DEPLOY_ROOT / "runtime"
+CACHE_ROOT = DEPLOY_ROOT / "cache"
+PROJECTS_ROOT = DEPLOY_ROOT / "projects"
 IMAGES = DEPLOY_ROOT / "images"
 IMAGE_METADATA = IMAGES / ".metadata.json"
 POOL_CONFIG = DEPLOY_ROOT / "runner/pool.toml"
@@ -148,9 +150,12 @@ def environment(project, name):
         raise ValueError("Environment denied")
     config = ENVIRONMENTS[label(name)]
     probe = config.get("probe")
+    size = config.get("cache_max_size", "1G")
     if (
         config["network"] is not False
         or type(config["cache"]) is not bool
+        or not isinstance(size, str)
+        or not re.fullmatch(r"[1-9][0-9]*[KMG]", size)
         or type(config["jobs"]) is not int
         or not 1 <= config["jobs"] <= 64
         or not isinstance(probe, list)

@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .archive import read_info, verify
-from .config import PROJECTS, RUNTIME_ROOT, Project, label
+from .config import PROJECTS, PROJECTS_ROOT, Project, label
 
 MIN_BUILDS = 10
 INVALID = (KeyError, TypeError, ValueError, FileNotFoundError, NotADirectoryError)
@@ -151,20 +151,13 @@ def prune_group(root: Path, project: Project, group: str, now: datetime, apply: 
     return removed
 
 
-def default_archives_root() -> Path:
-    default = RUNTIME_ROOT / "projects"
-    if default.exists():
-        return default
-    return Path("~/.local/share/omnibci-fw-builder").expanduser()
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--apply", action="store_true", help="remove expired builds after verification")
     args = parser.parse_args()
     now = datetime.now(UTC)
     env_root = os.getenv("FW_BUILDER_ARCHIVES")
-    root = Path(env_root).expanduser() if env_root else default_archives_root()
+    root = Path(env_root).expanduser() if env_root else PROJECTS_ROOT
     print("Applying archive retention" if args.apply else "Preview only. No files will be removed.")
     for project in PROJECTS.values():
         parent = root / project.name / "archive"

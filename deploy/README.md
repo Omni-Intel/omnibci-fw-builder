@@ -20,19 +20,36 @@
 ├── lib/                                ICU 等 Runner 依赖
 ├── actions/                            离线 Action 缓存
 ├── images/                             四个 SIF（root:root 0444）与 .metadata.json
-└── keys/development/                   开发签名私钥（root:github-runner 0440）
-
-/var/lib/github-runner/                 运行状态，升级保留
-├── runners/<slot>/                     work、diag、home、jobs 与挂载点
-├── cache/<slot>/<project>/<env>/       编译缓存
-└── projects/<project>/                 archive、failed
+├── keys/development/                   开发签名私钥（root:github-runner 0440）
+├── runtime/<slot>/                     独立的 work、diag、home、jobs 与挂载点
+├── cache/<project>/<environment>/      同项目、同工具链的 Worker 共享 ccache
+└── projects/<project>/                 持久化归档与失败记录
 
 /run/fw-builder.sock                    归档服务 Unix socket
 ```
 
-- 每个 Runner 实例以锁定密码的系统账户 `github-runner` 运行。systemd 为每个实例屏蔽 `runner/instances/` 父目录，只把本实例映射到服务内的 `/var/lib/github-runner/runners/%i/runner`，并分别绑定 `work/` 和 `diag/`，同时将 `.path` 以只读方式覆盖，确保同 UID 兄弟实例之间无法互访凭据和工作区。
+- 每个 Runner 实例以锁定密码的系统账户 `github-runner` 运行。systemd 为每个实例屏蔽 `runner/instances/` 和 `runtime/` 父目录，只把本实例映射到服务内的 `/opt/omnibci-fw-builder/runtime/%i/runner`，并分别绑定 `work/` 和 `diag/`，同时将 `.path` 以只读方式覆盖，确保同 UID 兄弟实例之间无法互访凭据和工作区。
 - 归档服务（`omnibci-fw-archive@.service`）与清理服务（`omnibci-fw-retention.service`）均通过 `InaccessiblePaths` 屏蔽 `/opt/omnibci-fw-builder/keys` 和 `/opt/omnibci-fw-builder/runner`。
 - 节点授权策略默认使用包内 `config/access.toml`；若节点存在受 root 保护的 `/opt/omnibci-fw-builder/access.toml`，则优先使用该本机策略且升级时保留。
+
+新建的 `github-runner` 系统账户使用 `/nonexistent` 作为登记主目录，禁止登录。注册和运行时显式使用 `runtime/<slot>/home`。每次任务前后只清空本实例的 HOME、jobs 和项目工作区。Runner 无法直接访问 `projects/`，通过归档 socket 提交结果。归档和定时清理服务也无法访问 `runtime/`、`cache/`。
+
+已有节点首次切换前先停止接单，等任务和归档完成，再备份并将需要保留的归档放到新根目录的 `projects/`，核对所属账户和权限。旧实例级编译缓存可以舍弃。脚本不自动迁移旧目录或改写现有账户的登记主目录。切换后先用 `history` 和 `verify` 确认历史归档可读。
+
+## 共享编译缓存
+
+仅在 `config/environments.toml` 中设置 `cache = true` 的环境持久化缓存。默认 ESP-IDF 开启，每个项目与环境组合的 `cache_max_size = "1G"` 由 ccache 执行，可使用正整数加 K、M 或 G。硬链接模式关闭。增加实例不会增加缓存副本。更新配置后执行部署入口以准备新的目录。
+
+`fw-builder exec` 只将当前项目和环境的目录读写挂载到 `/ccache`。禁用缓存的环境使用任务私有目录，`--verify` 每次使用全新的临时目录。宿主工作流以同一账户运行，能访问共享缓存，项目分目录只隔离构建输入。只允许相互信任的仓库使用此 Runner 组。
+
+```bash
+sudo fw-builder-admin cache status                  # 查看各目录的状态和空闲时的字节数
+sudo fw-builder-admin cache clean --project esp32   # 仅清理 esp32
+sudo fw-builder-admin cache clean                   # 清空所有空闲编译缓存
+sudo fw-builder-admin cache prune                   # 清理已移除或已禁用的环境缓存
+```
+
+普通编译持有共享锁，多个 Worker 可以并行使用同一目录。清理需要独占锁，遇到 `busy` 时跳过并报告，任务结束后可重试。命令只处理编译缓存，保留 Runner 注册、Actions 缓存和固件归档。
 
 ## 环境要求
 
@@ -108,7 +125,7 @@ sudo fw-builder-admin scale 2   # 恢复 01/02
 sudo fw-builder-admin check
 sudo -u github-runner /opt/omnibci-fw-builder/app/fw-builder doctor
 sudo -u github-runner /opt/omnibci-fw-builder/app/fw-builder history --limit 20
-sudo -u github-runner env FW_BUILDER_ARCHIVES=/var/lib/github-runner/projects \
+sudo -u github-runner env FW_BUILDER_ARCHIVES=/opt/omnibci-fw-builder/projects \
     python3 -EBs -m fw_builder.retention
 ```
 

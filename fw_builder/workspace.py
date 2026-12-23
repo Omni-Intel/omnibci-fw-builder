@@ -4,11 +4,9 @@ import os
 import re
 from pathlib import Path
 
-from .config import RUNTIME_ROOT
+from .config import CACHE_ROOT, RUNTIME_ROOT, label
 from .security import job_project, slot
 from .snapshot import snapshot
-
-ROOT = RUNTIME_ROOT
 
 
 class Job:
@@ -19,11 +17,11 @@ class Job:
         self.run = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
         if not re.fullmatch("[0-9a-f]{40}", self.commit) or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", self.run):
             raise ValueError("Invalid job identity")
-        self.path = ROOT / "runners" / self.slot / "jobs" / self.project.name / self.run
+        self.path = RUNTIME_ROOT / self.slot / "jobs" / label(self.project.name) / self.run
         self.src = self.path / "src"
         self.dist = self.path / "out"
         self.report = self.path / "verified.json"
-        self.cache = ROOT / "cache" / self.slot / self.project.name
+        self.cache = CACHE_ROOT / self.project.name
 
     def checkout(self):
         if self.path.resolve() != self.path:

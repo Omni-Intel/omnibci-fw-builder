@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .archive import LIMIT, check_entries, verify
-from .config import PROJECTS, RUNTIME_ROOT, environment, image_identity, label, revision
+from .config import PROJECTS, PROJECTS_ROOT, environment, image_identity, label, revision
 
 SOCKET = "/run/fw-builder.sock"
 RUNNER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,20}-(?:0[1-9]|[1-9][0-9])")
@@ -78,5 +78,5 @@ def receive(stream, root):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    receive(sys.stdin.buffer, RUNTIME_ROOT / "projects")
+    receive(sys.stdin.buffer, PROJECTS_ROOT)
     print("OK", flush=True)

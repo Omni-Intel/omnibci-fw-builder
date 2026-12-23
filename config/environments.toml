@@ -2,6 +2,7 @@
 image = "esp-idf_v6.1.1.sif"
 network = false
 cache = true
+cache_max_size = "1G"
 jobs = 8
 probe = ["idf.py", "--version"]
 

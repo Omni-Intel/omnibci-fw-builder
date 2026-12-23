@@ -1,5 +1,7 @@
 """Run an argument vector in the selected offline environment."""
 
+import contextlib
+import fcntl
 import json
 import os
 import signal
@@ -56,7 +58,8 @@ def command(job, name, argv, scratch, secrets=False, verify=False, ident=None):
     )
     for key, value in variables.items():
         args.extend(["--env", f"FW_BUILDER_{key}={value}"])
-    args.extend(["--env", "CCACHE_DIR=/ccache", "--env", "CCACHE_MAXSIZE=1G"])
+    args.extend(["--env", "CCACHE_DIR=/ccache", "--env", "CCACHE_NOHARDLINK=1",
+                 "--env", "CCACHE_MAXSIZE=" + cfg.get("cache_max_size", "1G")])
     return [*args, str(image), *argv]
 
 
@@ -81,14 +84,31 @@ def _record_pin(path: Path, name: str, ident: dict) -> None:
         path.write_text(json.dumps(pins, indent=2) + "\n", encoding="utf-8")
 
 
+@contextlib.contextmanager
+def cache_lease(path):
+    """Workers share the directory lock. Only administrative cleanup needs exclusive access."""
+    if path is None:
+        yield
+        return
+    if path.resolve(strict=True) != path:
+        raise ValueError("Linked cache directory")
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
 def execute(job, name, argv, *, secrets=False, verify=False):
-    _, image = environment(job.project, name)
+    cfg, image = environment(job.project, name)
     ident = image_identity(image)
     pins_file = job.path / "images.json"
     _record_pin(pins_file, name, ident)
     job.report.unlink(missing_ok=True)
     before = inventory(job.dist) if verify else None
-    with tempfile.TemporaryDirectory(dir=job.path) as tmp:
+    persistent_cache = job.cache / name if cfg["cache"] and not verify else None
+    with cache_lease(persistent_cache), tempfile.TemporaryDirectory(dir=job.path) as tmp:
         scratch = Path(tmp)
         args = command(job, name, argv, scratch, secrets, verify, ident=ident)
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(scratch / "home")}

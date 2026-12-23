@@ -263,6 +263,13 @@ def verify_key_fingerprint(key_path: Path, expected: str) -> None:
         raise ValueError(f"Wrong development key fingerprint for {key_path.name}")
 
 
+def verify_key_set(source: Path, pins: dict) -> None:
+    if set(pins) != set(KEY_PARTS):
+        raise ValueError("Invalid development trust keys")
+    for part in KEY_PARTS:
+        verify_key_fingerprint(source / f"{part}-signing.pem", pins[part])
+
+
 def verify_bundle(bundle: Path) -> tuple[str, str, dict, dict, dict, dict]:
     version_path = bundle / "VERSION"
     rev_path = bundle / "REVISION"
@@ -350,13 +357,11 @@ def install_keys(
     source: Path,
     pins: dict,
     gid: int,
-    *,
-    saved_keys: Path | None = None,
 ) -> None:
     ensure_no_symlink(paths.keys)
     ensure_no_symlink(paths.dev_keys)
     paths.keys.mkdir(mode=0o700, exist_ok=True)
-    os.chown(paths.keys, -1, gid)
+    os.chown(paths.keys, os.geteuid(), gid)
     paths.keys.chmod(0o750)
     with tempfile.TemporaryDirectory(dir=paths.keys, prefix=".stage-") as tmp:
         staged = Path(tmp) / "development"
@@ -369,8 +374,6 @@ def install_keys(
             key.chmod(0o440)
         os.chown(staged, -1, gid)
         staged.chmod(0o750)
-        if saved_keys is not None:
-            _backup_keys(paths.dev_keys, saved_keys)
         swap_directory(staged, paths.dev_keys)
 
 
@@ -1258,23 +1261,31 @@ def _units_match(bundle: Path, systemd_dir: Path) -> bool:
     return True
 
 
-def _keys_unchanged(paths: Paths, keys_dir: Path | None) -> bool:
-    if paths.keys.is_symlink() or paths.dev_keys.is_symlink():
-        return False
+def _keys_unchanged(paths: Paths, keys_dir: Path | None, *, skip_account: bool = False) -> bool:
+    ensure_no_symlink(paths.keys)
+    ensure_no_symlink(paths.dev_keys)
     if not paths.dev_keys.is_dir():
         return False
-    if os.name == "posix":
-        if stat.S_IMODE(paths.keys.lstat().st_mode) != 0o750 or stat.S_IMODE(paths.dev_keys.lstat().st_mode) != 0o750:
-            return False
+    uid = os.geteuid() if skip_account else 0
+    gid = os.getgid() if skip_account else grp.getgrnam(SERVICE_USER).gr_gid
+
+    def matches(path: Path, mode: int) -> bool:
+        info = path.lstat()
+        return (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (uid, gid, mode)
+
     expected_names = {f"{part}-signing.pem" for part in KEY_PARTS}
     if {entry.name for entry in paths.dev_keys.iterdir()} != expected_names:
+        if keys_dir is None:
+            raise ValueError("Unexpected entries in development keys directory; inspect it or pass --keys")
+        return False
+    if not matches(paths.keys, 0o750) or not matches(paths.dev_keys, 0o750):
         return False
     for part in KEY_PARTS:
         name = f"{part}-signing.pem"
         dst = paths.dev_keys / name
         if dst.is_symlink() or not dst.is_file():
             return False
-        if os.name == "posix" and stat.S_IMODE(dst.lstat().st_mode) != 0o440:
+        if not matches(dst, 0o440):
             return False
         if keys_dir is not None and sha256_file(keys_dir / name) != sha256_file(dst):
             return False
@@ -1363,29 +1374,34 @@ def _snapshot_previous(paths: Paths, stage_prev: Path) -> None:
 
 
 def _restore_previous(paths: Paths, sysops: SystemOps, saved_dir: Path) -> None:
+    if not (saved_dir / "app").is_dir():
+        raise ValueError("Missing application in recovery snapshot")
     with tempfile.TemporaryDirectory(dir=paths.deploy_root, prefix=".restore-") as tmp:
         for name in ("lib", "actions", "app"):
             if (saved_dir / name).is_dir():
                 staged = Path(tmp) / name
                 shutil.copytree(saved_dir / name, staged, symlinks=True)
                 swap_directory(staged, paths.deploy_root / name)
-    if (saved_dir / "app").is_dir():
-        _install_admin_wrapper(paths)
+    _install_admin_wrapper(paths)
+    # A cache prune under the newer release may have removed directories
+    # required by the restored policy. Recreate them before doctor and startup.
+    envs = load_toml(paths.app / "config/environments.toml")["environments"]
+    access = load_toml(paths.app / "config/access.toml")["repositories"]
+    sysops.ensure_account(node_access(paths, access), envs)
     if (saved_dir / "systemd").is_dir():
         for src in (saved_dir / "systemd").iterdir():
             if src.is_file():
                 shutil.copyfile(src, paths.systemd_dir / src.name)
                 os.chmod(paths.systemd_dir / src.name, 0o644)
     saved_keys = saved_dir / "keys"
-    if saved_keys.is_dir() and (saved_dir / "app").is_dir():
+    if saved_keys.is_dir():
         saved_pins = load_toml(saved_dir / "app/config/development.toml")
         gid = os.getgid() if sysops.skip_account else pwd.getpwnam(SERVICE_USER).pw_gid
         install_keys(paths, saved_keys, saved_pins, gid)
     saved_images = saved_dir / "images"
-    if saved_images.is_dir() and (saved_dir / "app").is_dir():
+    if saved_images.is_dir():
         # Copies have different inode and timestamps. Recompute identity only
         # after the final rename, and leave rollback inputs intact for retries.
-        envs = load_toml(saved_dir / "app/config/environments.toml")["environments"]
         entries = {}
         for cfg in envs.values():
             name = cfg["image"]
@@ -1526,10 +1542,11 @@ def apply_bundle(
     if missing:
         raise ValueError("Missing required deployment inputs:\n  - " + "\n  - ".join(missing))
 
-    # Pre-validate supplied keys before touching anything.
-    if keys_dir is not None:
-        for part in KEY_PARTS:
-            verify_key_fingerprint(keys_dir / f"{part}-signing.pem", dev_pins[part])
+    # Verify the actual input even on unattended upgrades. With no external
+    # source, only reinstall the existing set if it matches the release pins.
+    key_source = keys_dir if keys_dir is not None else paths.dev_keys
+    verify_key_set(key_source, dev_pins)
+    keys_changed = not _keys_unchanged(paths, keys_dir, skip_account=sysops.skip_account)
 
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=paths.deploy_root) as tmp:
         stage = Path(tmp)
@@ -1543,7 +1560,6 @@ def apply_bundle(
             tree_digest(stage / name) != tree_digest(paths.deploy_root / name) for name in ("lib", "actions")
         )
         images_changed = not _images_unchanged(paths, envs, images_dir)
-        keys_changed = not _keys_unchanged(paths, keys_dir)
         replace_files = (
             existing_pool is None or keys_changed or deps_changed or images_changed
             or tree_digest(stage / "app") != tree_digest(paths.app)
@@ -1587,11 +1603,11 @@ def apply_bundle(
                 activate()
             return result
 
-        with deployment_transaction(paths, sysops, eff_prefix, wait_timeout) as previous:
+        with deployment_transaction(paths, sysops, eff_prefix, wait_timeout, backup_keys=keys_changed) as previous:
             sysops.ensure_account(access, envs)
-            if keys_changed and keys_dir is not None:
+            if keys_changed:
                 gid = os.getgid() if sysops.skip_account else pwd.getpwnam(SERVICE_USER).pw_gid
-                install_keys(paths, keys_dir, dev_pins, gid, saved_keys=previous / "keys")
+                install_keys(paths, key_source, dev_pins, gid)
             if deps_changed:
                 for name in ("lib", "actions"):
                     swap_directory(stage / name, paths.deploy_root / name)
@@ -1649,7 +1665,7 @@ def install_images(paths: Paths, envs: dict, images_dir: Path | None, saved_imag
 
 
 @contextlib.contextmanager
-def deployment_transaction(paths: Paths, ops: SystemOps, prefix: str, timeout: float):
+def deployment_transaction(paths: Paths, ops: SystemOps, prefix: str, timeout: float, *, backup_keys: bool = False):
     """Recover the pre-change deployment and service state on activation failure."""
     pause = ServicePause(ops)
     units = {SOCKET_UNIT, TIMER_UNIT}
@@ -1659,9 +1675,16 @@ def deployment_transaction(paths: Paths, ops: SystemOps, prefix: str, timeout: f
     snapshot = work / "saved"
     keep = False
     try:
+        # Keep incomplete copies outside the recovery snapshot. A copy failure
+        # must leave both the live keys and the running services untouched.
+        staged_keys = work / "keys"
+        if backup_keys and paths.app.is_dir():
+            _backup_keys(paths.dev_keys, staged_keys)
         try:
             pause.stop(timeout)
             _snapshot_previous(paths, snapshot)
+            if staged_keys.is_dir():
+                staged_keys.rename(snapshot / "keys")
         except BaseException:
             pause.resume()
             raise
@@ -1700,7 +1723,12 @@ def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -
     pool = read_pool_toml(paths.pool_toml)
     if pool is None:
         raise ValueError("Pool not initialized")
-    with deployment_transaction(paths, sysops, pool["prefix"], wait_timeout) as current:
+    saved_keys = paths.previous / "keys"
+    ensure_no_symlink(saved_keys)
+    restore_keys = saved_keys.is_dir()
+    pins = load_toml(paths.previous / "app/config/development.toml")
+    verify_key_set(saved_keys if restore_keys else paths.dev_keys, pins)
+    with deployment_transaction(paths, sysops, pool["prefix"], wait_timeout, backup_keys=restore_keys) as current:
         saved_images = paths.previous / "images"
         if saved_images.is_dir():
             (current / "images").mkdir()
@@ -1708,8 +1736,6 @@ def rollback(paths: Paths, sysops: SystemOps, *, wait_timeout: float = 1800.0) -
                 live = paths.images / saved.name
                 if live.is_file():
                     copy_image_file(live, current / "images" / saved.name)
-        if (paths.previous / "keys").is_dir():
-            _backup_keys(paths.dev_keys, current / "keys")
         _restore_previous(paths, sysops, paths.previous)
         sysops.run_doctor()
         ensure_aux_services(sysops)

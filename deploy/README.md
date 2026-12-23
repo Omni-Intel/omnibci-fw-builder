@@ -21,6 +21,8 @@
 ├── actions/                            离线 Action 缓存
 ├── images/                             四个 SIF（root:root 0444）与 .metadata.json
 ├── keys/development/                   开发签名私钥（root:github-runner 0440）
+├── .previous/                          上一次升级的回退快照（仅 root 可访问）
+│   └── keys/                           本次替换前的完整开发密钥（如有）
 ├── runtime/<slot>/                     独立的 work、diag、home、jobs 与挂载点
 ├── cache/<project>/<environment>/      同项目、同工具链的 Worker 共享 ccache
 └── projects/<project>/                 持久化归档与失败记录
@@ -43,6 +45,8 @@
 仅在 `config/environments.toml` 中设置 `cache = true` 的环境持久化缓存。默认四种工具链全部开启。每个项目与环境组合独立设置容量，NCS 为 `2G`，ESP-IDF、Arm GNU 和 WCH 各为 `1G`，默认 8 个目录共计 `10G`。ccache 按 `cache_max_size` 自动清理，可使用正整数加 K、M 或 G。硬链接模式关闭。增加实例不会增加缓存副本。更新配置后执行部署入口以准备新的目录。
 
 升级前先准备带 ccache 的 Arm GNU 和 WCH 镜像。Arm 使用 CMake 的 C/C++ launcher，WCH 通过 `WCH_TOOLCHAIN_BIN` 调用包装后的 GCC。`doctor` 在独立临时目录检查启用缓存的镜像能否使用 ccache。使用旧镜像时需通过 `--images` 一同更新。
+
+`doctor` 还会按节点实际授权策略检查每个已启用的共享缓存目录，核对所有者、组和权限，并检查服务账户能否读写和进入目录。
 
 `fw-builder exec` 只将当前项目和环境的目录读写挂载到 `/ccache`。禁用缓存的环境使用任务私有目录，`--verify` 每次使用全新的临时目录。宿主工作流以同一账户运行，能访问共享缓存，项目分目录只隔离构建输入。只允许相互信任的仓库使用此 Runner 组。
 
@@ -109,9 +113,21 @@ sudo ./deploy/apply.sh --images /data/firmware-images
 
 - 安装器获取互斥锁，在空闲窗口原子替换 `app/` 或镜像并刷新 `images/.metadata.json`。
 - 程序、配置、单元和镜像均无变化时，检查目标实例状态。补启意外停止的实例，保持正常运行的实例不变。等待空闲超时会恢复本次操作已经停止的服务。
-- 升级保留 `pool.toml` 中的目标数量（包括 `0`）、已有注册凭据、编译缓存、私钥和历史归档。
+- 常规升级保留 `pool.toml` 中的目标数量（包括 `0`）、已有注册凭据、编译缓存、开发密钥和历史归档。
 
 单独更新 ICU 或 Actions 时传入完整的 `--deps /data/runner-deps`。相同版本重新执行会检查管理入口、归档 socket、清理 timer 和实例状态，修复缺失的入口或意外停止的服务。确认首次注册及远端在线状态需到 GitHub 组织 Runner 页面查看。
+
+## 开发签名密钥
+
+安装器在停机前核对三把私钥与目标发行包 `config/development.toml` 中的公钥指纹。未传 `--keys` 时使用现有密钥。指纹匹配且文件集合完整时，安装器会自动修复目录和文件的所有者、组及权限。目录应为 `root:github-runner 0750`，私钥应为 `root:github-runner 0440`。密钥缺失、目录有额外条目或指纹不符时，先检查输入，服务保持运行。
+
+轮换密钥时，在包含新指纹的发行包目录下执行以下命令，提供完整的三把开发私钥。
+
+```bash
+sudo ./deploy/apply.sh --keys /data/development-keys
+```
+
+替换前，安装器先将完整的旧密钥集复制到仅 root 可访问的临时目录。复制失败会在停机前中止。成功升级后，旧密钥保存在 `.previous/keys/`，目录权限为 `0700`，文件权限为 `0600`。下次升级可能替换该快照，长期备份请单独保管。
 
 ## Runner 数量管理
 
@@ -146,7 +162,9 @@ sudo -u github-runner env FW_BUILDER_ARCHIVES=/opt/omnibci-fw-builder/projects \
 sudo fw-builder-admin rollback
 ```
 
-安装器在 `.previous/` 中保留上一版 `app/`、`lib/`、`actions/`、配套 systemd 单元和本轮通过 `--images` 替换的旧镜像。请给镜像备份和临时副本预留磁盘空间。回退时按还原后的文件重新生成镜像元数据，`doctor` 通过后再恢复服务。人工回退保留当前 `pool.toml`、私钥、注册凭据、缓存和新产生的归档。
+安装器在 `.previous/` 中保留上一版 `app/`、`lib/`、`actions/`、配套 systemd 单元和本轮通过 `--images` 替换的旧镜像。请给镜像备份和临时副本预留磁盘空间。
+
+**如果快照包含 `keys/`，回退会同时恢复旧密钥，并按旧版指纹校验。** 没有密钥备份时沿用当前密钥。回退会按还原后的镜像刷新元数据，并按恢复后的配置和节点授权策略补建共享缓存目录。已清理的缓存内容需在后续编译时重新生成。`doctor` 通过后再恢复服务。人工回退保留当前 `pool.toml`、注册凭据、已有缓存内容和新产生的归档。
 
 ## 保留策略
 

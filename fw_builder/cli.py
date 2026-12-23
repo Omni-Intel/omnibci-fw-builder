@@ -5,6 +5,7 @@ import grp
 import hashlib
 import json
 import os
+import pwd
 import stat
 import subprocess
 import sys
@@ -25,7 +26,9 @@ from .config import (
     CACHE_ROOT,
     RUNTIME_ROOT,
     SHA256_RE,
+    environment,
     image_identity,
+    label,
     pool_config,
     revision,
     version,
@@ -38,7 +41,7 @@ from .workspace import Job, output
 KEY_PARTS = ("stm32", "e73", "dongle")
 
 
-def _check_dir(path: Path, *, mode: int, group: str | None = None) -> None:
+def _check_dir(path: Path, *, mode: int, group: str | None = None, uid: int = 0) -> None:
     if path.is_symlink() or path.resolve(strict=True) != path:
         raise ValueError(f"Linked directory: {path}")
     info = path.lstat()
@@ -46,7 +49,7 @@ def _check_dir(path: Path, *, mode: int, group: str | None = None) -> None:
         raise ValueError(f"Missing directory: {path}")
     if os.name == "posix":
         expected_gid = grp.getgrnam(group).gr_gid if group else 0
-        if info.st_uid != 0 or info.st_gid != expected_gid or stat.S_IMODE(info.st_mode) != mode:
+        if info.st_uid != uid or info.st_gid != expected_gid or stat.S_IMODE(info.st_mode) != mode:
             raise ValueError(f"Unexpected ownership or mode on {path}")
 
 
@@ -131,12 +134,28 @@ def _probe_environment(name: str, cfg: dict, image: Path) -> None:
             raise ValueError(f"Probe failed for {name}: {reason}")
 
 
+def _check_cache_dirs() -> None:
+    uid = pwd.getpwnam("github-runner").pw_uid
+    for project in PROJECTS.values():
+        for name in project.environments:
+            cfg, _ = environment(project, name)
+            if not cfg["cache"]:
+                continue
+            parent = CACHE_ROOT / label(project.name)
+            cache = parent / name
+            _check_dir(parent, mode=0o750, group="github-runner")
+            _check_dir(cache, mode=0o700, group="github-runner", uid=uid)
+            if not os.access(cache, os.R_OK | os.W_OK | os.X_OK):
+                raise ValueError(f"Unusable shared cache: {cache}")
+
+
 def run_doctor() -> None:
     _check_dir(DEPLOY_ROOT, mode=0o755)
     _check_dir(DEPLOY_ROOT / "app", mode=0o755)
     _check_dir(IMAGES, mode=0o755)
     for path in (RUNTIME_ROOT, CACHE_ROOT, PROJECTS_ROOT):
         _check_dir(path, mode=0o750, group="github-runner")
+    _check_cache_dirs()
     if POOL_CONFIG.exists() or POOL_CONFIG.is_symlink():
         pool = pool_config(POOL_CONFIG)
         print(f"pool {pool['prefix']} slots={pool['slots']} OK")

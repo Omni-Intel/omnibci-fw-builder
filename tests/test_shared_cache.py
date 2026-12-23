@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deploy import admin
-from fw_builder import config, runtime, security, workspace
+from fw_builder import cli, config, runtime, security, workspace
 
 
 class SharedCacheTests(unittest.TestCase):
@@ -63,6 +63,42 @@ class SharedCacheTests(unittest.TestCase):
         self.assertFalse(a.path.exists())
         self.assertTrue(b.src.is_dir())
         self.assertTrue((shared / "marker").exists())
+
+    def test_all_toolchains_share_only_the_configured_cache(self):
+        for project, env, size in (
+            ("esp32", self.env, "1G"), ("ch585f", "ncs-v3.4.1", "2G"),
+            ("stm32-wifi", "arm-gnu-v14.2.1", "1G"), ("bciband", "wch-riscv-gcc-v12.2.0", "1G"),
+        ):
+            with self.subTest(env=env), patch.object(config, "IMAGES", self.root):
+                (self.root / config.ENVIRONMENTS[env]["image"]).touch()
+                for slot in ("node-01", "node-02"):
+                    job = self.job(slot, project)
+                    for verify in (False, True):
+                        scratch = job.path / "tmp"
+                        argv = runtime.command(job, env, ["true"], scratch, verify=verify,
+                                               ident={"sha256": "a" * 64})
+                        expected = scratch / "cache" if verify else self.paths.cache / project / env
+                        self.assertIn(f"{expected}:/ccache", argv)
+                        self.assertIn("CCACHE_MAXSIZE=" + size, argv)
+
+    def test_doctor_checks_ccache_only_for_enabled_environments(self):
+        probe = ["my-tool", "argument with spaces"]
+        cfg = {"cache": True, "probe": probe}
+        with patch.object(cli.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            run.return_value.stderr = "ccache unavailable"
+            with self.assertRaisesRegex(ValueError, "ccache unavailable"):
+                cli._probe_environment(self.env, cfg, self.image)
+            argv = run.call_args.args[0]
+            self.assertIn("CCACHE_DIR=/ccache", argv)
+            self.assertIn("ccache --show-stats", argv[argv.index("fw-doctor") - 1])
+            self.assertEqual(argv[-2:], probe)
+            self.assertFalse(Path(argv[argv.index("--bind") + 1].split(":")[0]).exists())
+            run.return_value.returncode = 0
+            cli._probe_environment(self.env, dict(cfg, cache=False), self.image)
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[argv.index(str(self.image)) + 1:], probe)
+            self.assertNotIn("CCACHE_DIR=/ccache", argv)
 
     def test_invalid_policy_stops_pruning_before_deleting_data(self):
         cfg = self.paths.app / "config"

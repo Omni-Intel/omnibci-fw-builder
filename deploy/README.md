@@ -38,7 +38,9 @@
 
 ## 共享编译缓存
 
-仅在 `config/environments.toml` 中设置 `cache = true` 的环境持久化缓存。默认 ESP-IDF 开启，每个项目与环境组合的 `cache_max_size = "1G"` 由 ccache 执行，可使用正整数加 K、M 或 G。硬链接模式关闭。增加实例不会增加缓存副本。更新配置后执行部署入口以准备新的目录。
+仅在 `config/environments.toml` 中设置 `cache = true` 的环境持久化缓存。默认四种工具链全部开启。每个项目与环境组合独立设置容量，NCS 为 `2G`，ESP-IDF、Arm GNU 和 WCH 各为 `1G`，默认 8 个目录共计 `10G`。ccache 按 `cache_max_size` 自动清理，可使用正整数加 K、M 或 G。硬链接模式关闭。增加实例不会增加缓存副本。更新配置后执行部署入口以准备新的目录。
+
+升级前先准备带 ccache 的 Arm GNU 和 WCH 镜像。Arm 使用 CMake 的 C/C++ launcher，WCH 通过 `WCH_TOOLCHAIN_BIN` 调用包装后的 GCC。`doctor` 在独立临时目录检查启用缓存的镜像能否使用 ccache。使用旧镜像时需通过 `--images` 一同更新。
 
 `fw-builder exec` 只将当前项目和环境的目录读写挂载到 `/ccache`。禁用缓存的环境使用任务私有目录，`--verify` 每次使用全新的临时目录。宿主工作流以同一账户运行，能访问共享缓存，项目分目录只隔离构建输入。只允许相互信任的仓库使用此 Runner 组。
 

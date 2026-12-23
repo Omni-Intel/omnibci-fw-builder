@@ -183,7 +183,11 @@ class AdminLifecycleTests(unittest.TestCase):
         p = self.paths
         self.assertEqual(p.runtime_root, p.deploy_root / "runtime")
         self.assertTrue((p.projects / "bciband/archive").is_dir())
-        self.assertEqual({d.name for d in p.cache.iterdir()}, {"esp32", "esp32-v2", "stm32-wifi"})
+        self.assertEqual({str(d.relative_to(p.cache)) for d in p.cache.glob("*/*")}, {
+            "esp32/esp-idf-v6.1.1", "esp32-v2/esp-idf-v6.1.1", "stm32/ncs-v3.4.1",
+            "stm32-wifi/esp-idf-v6.1.1", "stm32-wifi/arm-gnu-v14.2.1",
+            "ch585f/ncs-v3.4.1", "ch585f/wch-riscv-gcc-v12.2.0", "bciband/wch-riscv-gcc-v12.2.0",
+        })
         env = "esp-idf-v6.1.1"
         cache = p.cache / "esp32" / env
         other = p.cache / "esp32-v2" / env

@@ -109,8 +109,20 @@ def _probe_environment(name: str, cfg: dict, image: Path) -> None:
         cmd = [
             "apptainer", "run", "--userns", "--net", "--network", "none", "--containall",
             "--cleanenv", "--no-eval", "--no-mount", "hostfs,bind-paths",
-            "--workdir", str(session), "--pwd", "/", str(image), *probe,
+            "--workdir", str(session), "--pwd", "/",
         ]
+        if cfg["cache"]:
+            cache = Path(tmp) / "cache"
+            cache.mkdir()
+            cmd.extend(["--bind", f"{cache}:/ccache", "--env", "CCACHE_DIR=/ccache"])
+            # Exercise the image entrypoint in a disposable cache, never the live cache.
+            probe = [
+                "bash", "-ec",
+                'test "$CCACHE_DIR" = /ccache && test -w /ccache && test -z "${CCACHE_DISABLE:-}" '
+                '&& ccache --show-stats >/dev/null || { echo "ccache unavailable" >&2; exit 1; }; exec "$@"',
+                "fw-doctor", *probe,
+            ]
+        cmd.extend([str(image), *probe])
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(home)}
         result = subprocess.run(cmd, env=env, cwd=tmp, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:

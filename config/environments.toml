@@ -9,20 +9,23 @@ probe = ["idf.py", "--version"]
 [environments."ncs-v3.4.1"]
 image = "ncs_v3.4.1.sif"
 network = false
-cache = false
+cache = true
+cache_max_size = "2G"
 jobs = 8
 probe = ["bash", "-ec", "west --version >/dev/null && test -d /extra/hal_stm32/.git && test -d /extra/hal_stm32/stm32cube && git --no-optional-locks -C /extra/hal_stm32 rev-parse --verify HEAD >/dev/null"]
 
 [environments."arm-gnu-v14.2.1"]
 image = "arm-gnu_v14.2.1.sif"
 network = false
-cache = false
+cache = true
+cache_max_size = "1G"
 jobs = 8
 probe = ["arm-none-eabi-gcc", "-dumpfullversion"]
 
 [environments."wch-riscv-gcc-v12.2.0"]
 image = "wch-riscv-gcc_v12.2.0.sif"
 network = false
-cache = false
+cache = true
+cache_max_size = "1G"
 jobs = 8
 probe = ["bash", "-ec", "test -x \"$WCH_TOOLCHAIN_BIN/riscv-wch-elf-gcc\" && \"$WCH_TOOLCHAIN_BIN/riscv-wch-elf-gcc\" -dumpfullversion >/dev/null && test -d \"$WCH_SDK_ROOT\" && test -r /wch-libraries/libCH58xBLE.a"]

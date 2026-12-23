@@ -25,6 +25,7 @@ class RuntimeTests(unittest.TestCase):
         self.job.src.mkdir()
         self.job.dist.mkdir()
         self.name = self.job.project.environments[0]
+        (self.job.cache / self.name).mkdir(parents=True)
         self.ident = {
             "image": "ncs_v3.4.1.sif",
             "sha256": "a" * 64,

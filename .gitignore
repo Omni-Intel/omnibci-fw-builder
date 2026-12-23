@@ -1,14 +1,48 @@
+# Python
 __pycache__/
 *.py[cod]
 .venv/
 .ruff_cache/
 .pytest_cache/
+*.egg-info/
+
+# Build and release outputs
+/build/
+/dist/
+/VERSION
+/REVISION
+/omnibci-fw-builder-v*.tar.gz
+/SHA256SUMS
+
+# Installed files, node policy and persistent state
+/admin
+/app/
+/runner/
+/lib/
+/actions/
+/images/
+/keys/
+/runtime/
+/cache/
+/projects/
+/access.toml
+
+# Deployment transactions and rollback snapshots
+/.deploy.lock
+/.previous/
+/.stage-*/
+/.restore-*/
+/.recovery-*/
+/.admin-*
+
+# Credentials, binary assets and logs
+.env
+.credentials
+.credentials_rsaparams
+.runner
+*.pem
+*.key
 *.sif
 *.bin
 *.elf
-*.pem
 *.log
-.env
-/var/
-/REVISION
-/VERSION

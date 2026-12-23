@@ -26,7 +26,9 @@ runs-on:
 - 准备管理员控制的依赖目录 `$deps`，其中 `lib/` 和 `actions/` 可为空。openSUSE 缺少 ICU 时，使用 `zypper download` 获取匹配的 libicu77 和 libicu77-ledata，用 `rpm -K` 验签后将真实库文件和 icudt77l.dat 提取至 lib/。可将固定版本的官方 Action 包存放到 `actions/actions_checkout/<提交>.tar.gz` 和 `actions/actions_upload-artifact/<提交>.tar.gz`。
 - 从 GitHub 的组织 Runner 页面核对 Linux x64 安装包和 SHA-256。以下命令使用 Bash，变量分别指定可信的绝对路径和校验值。
 
-先执行 `sudo bash deploy/prepare-cross.sh "$sif_dir" "$ch585f/ch585"` 安装 Arm GNU 14.2.1、WCH RISC-V GCC 12.2.0 和 BCIBand 的两个静态库。只接受配置中固定的 SHA-256。已安装的节点用 `sudo bash deploy/prepare-cross.sh --check` 复查。已有实例需追加 `arm-gnu-14-2-1` 和 `wch-riscv-gcc-12-2-0` 标签。先检查池和归档服务，再将三个新仓库加入所选仓库列表。
+WCH RISC-V GCC 12.2.0 镜像内置 CH585 EVT v1.9。新版 CH585F 和 BCIBand 直接使用镜像里的 SDK。为支持旧版 BCIBand，首次安装时将 `$ch585f` 指向 [CH585F 的历史快照](https://github.com/Omni-Intel/omnibci-fw-CH585F/tree/2a21bc75a05844f17aaac622169d326435254974)，其中包含旧版链接库。
+
+执行 `sudo bash deploy/prepare-cross.sh "$sif_dir" "$ch585f/ch585"` 安装 Arm GNU 14.2.1、WCH 镜像和兼容旧版固件的两个静态库。只接受配置中固定的 SHA-256。已安装的节点用 `sudo bash deploy/prepare-cross.sh --check` 复查。已有实例需追加 `arm-gnu-14-2-1` 和 `wch-riscv-gcc-12-2-0` 标签。先检查池和归档服务，再将三个新仓库加入所选仓库列表。
 
 准备 NCS。管理员用普通账户执行 [prepare-ncs.sh](prepare-ncs.sh)，通过 sudo 安装已核对 SHA-256 的独立只读 SIF 和固定提交的 HAL Git 副本。参数依次为 `ncs_v3.4.1.sif`、可信 SHA-256、可信的本地 HAL 仓库目录。脚本不覆盖已有副本。HAL 锁定提交须与固件仓库的 `NCS_REVISIONS.json` 一致。仅使用开发密钥。六个仓库共用同一 UID，任一工作流都可能读取宿主机密钥。只读挂载仅防止改写。授权新成员、引入第三方工作流或变更信任范围前需重新评估。
 

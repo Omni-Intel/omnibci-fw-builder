@@ -21,7 +21,7 @@ jobs = 8
 
 [environments."wch-riscv-gcc-v12.2.0"]
 image = "wch-riscv-gcc_v12.2.0.sif"
-sha256 = "bb35bb229a04297c7c97c1cbaef4ed53a60cd87fc17da1e4f355fee817a2c465"
+sha256 = "83c8f25f388c8c5b5a69c6ebfae6f3f6e614425b7d198e210cc56f5d2370b3bc"
 network = false
 cache = false
 jobs = 8

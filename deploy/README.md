@@ -184,3 +184,22 @@ sudo ./admin rollback
 ## 保留策略
 
 `omnibci-fw-retention.timer` 每日 03:15 运行。标签构建永久保留，`main`/`master` 保留 180 天，其他分支和 PR 保留 30 天，每个仓库和归档名称至少保留最近 10 次验证成功的记录。
+
+## 可选的 Runner HTTPS 路由
+
+如果 GitHub Actions 在解析 Action 或上传产物时超时，先检查 TCP 重传，并用相同地址比较正常连接与较小 MSS 的连接。确认较小报文有效后，在使用 NetworkManager、systemd、iproute2 和单个 IPv4 默认网关的节点上，从解压的发布包根目录执行以下命令。选择两个 Runner 都空闲的时间操作。
+
+```bash
+sudo bash deploy/hooks/network.sh install
+systemctl is-enabled omnibci-fw-network.service
+systemctl is-active omnibci-fw-network.service
+ip -4 rule show
+ip -4 route show table 48468
+ip -4 route get "$(getent ahostsv4 api.github.com | awk 'NR==1 {print $1}')" ipproto tcp dport 443 uid "$(id -u github-runner)"
+```
+
+仅匹配当前 `github-runner` UID 的 IPv4 TCP 443。优先级 30467 先查主表的非默认路由，30468 再查表 48468，沿用默认网关和设备，设置 MTU 1240、advmss 1200。TCP 选项可能使实际 MSS 更低。该账户访问其他外部 HTTPS 服务也适用。网卡、主表、IPv6、UDP 及其他账户不变。启用前确保这两个优先级和路由表空闲。
+
+安装器单独部署 `/usr/local/libexec/omnibci-fw-network`、同名 systemd 服务、Runner 模板的排序配置及 NetworkManager 的 `90-omnibci-fw-network` 钩子。服务随系统启动，网络事件触发刷新。无可用网关时移除策略。用 `sudo systemctl reload omnibci-fw-network.service` 手动刷新。升级策略时从新版包再次执行安装命令，常规 Builder 更新不自动启用此策略。
+
+回滚用 `sudo systemctl disable --now omnibci-fw-network.service`。确认两条规则和表中的默认路由均消失，禁用后的网络事件不会重新启用服务。用 `sudo systemctl enable --now omnibci-fw-network.service` 恢复。

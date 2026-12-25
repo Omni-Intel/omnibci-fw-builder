@@ -1,0 +1,19 @@
+[Unit]
+Description=Limit the firmware runner's outbound IPv4 HTTPS packet size
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /usr/local/libexec/omnibci-fw-network start
+ExecReload=/bin/bash /usr/local/libexec/omnibci-fw-network refresh
+ExecStop=/bin/bash /usr/local/libexec/omnibci-fw-network stop
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

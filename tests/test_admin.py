@@ -250,7 +250,6 @@ class AdminLifecycleTests(unittest.TestCase):
             {str(d.relative_to(p.cache)) for d in p.cache.glob("*/*")},
             {
                 "esp32/esp-idf-v6.1.1",
-                "esp32-v2/esp-idf-v6.1.1",
                 "stm32/ncs-v3.4.1",
                 "stm32-wifi/esp-idf-v6.1.1",
                 "stm32-wifi/arm-gnu-v14.2.1",
@@ -261,7 +260,7 @@ class AdminLifecycleTests(unittest.TestCase):
         )
         env = "esp-idf-v6.1.1"
         cache = p.cache / "esp32" / env
-        other = p.cache / "esp32-v2" / env
+        other = p.cache / "stm32-wifi" / env
         for leaf in (cache, other):
             (leaf / "marker").write_bytes(b"obj")
         admin.apply_bundle(p, self.ops, self.bundle, slots=0)
@@ -272,8 +271,8 @@ class AdminLifecycleTests(unittest.TestCase):
             self.assertEqual(
                 admin.manage_cache(p, "clean", "esp32")[0]["state"], "busy"
             )
-        retired = p.cache / "esp32" / "old-version"
-        retired.mkdir()
+        retired = p.cache / "esp32-v2" / env
+        retired.mkdir(parents=True)
         (retired / "marker").touch()
         with cache_lease(retired):
             admin.manage_cache(p, "prune")

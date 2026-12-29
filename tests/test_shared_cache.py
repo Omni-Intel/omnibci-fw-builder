@@ -92,7 +92,7 @@ class SharedCacheTests(unittest.TestCase):
         self.assertEqual(shared, self.root / "cache/esp32" / self.env)
         self.assertEqual(shared, self.cache_mount(b, self.env))
         self.assertNotEqual(
-            shared, self.cache_mount(self.job("node-02", "esp32-v2"), self.env)
+            shared, self.cache_mount(self.job("node-02", "stm32-wifi"), self.env)
         )
         self.assertNotEqual(shared, self.cache_mount(b, "esp-idf-vNext"))
         self.assertEqual(

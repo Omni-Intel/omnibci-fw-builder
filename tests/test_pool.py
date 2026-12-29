@@ -35,6 +35,26 @@ class PoolTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     job_project()
 
+    def test_retired_v2_repository_cannot_start_jobs(self):
+        self.assertIn("esp-idf-v6.1.1", PROJECTS["esp32"].environments)
+        repo = {
+            "private": True,
+            "full_name": "Omni-Intel/omnibci-fw-esp32-v2",
+            "id": 1479374803,
+        }
+        event = self.root / "event.json"
+        event.write_text(json.dumps({"repository": repo}), encoding="utf-8")
+        with (
+            patch.dict(
+                os.environ,
+                GITHUB_EVENT_PATH=str(event),
+                GITHUB_EVENT_NAME="push",
+                GITHUB_REPOSITORY=repo["full_name"],
+            ),
+            self.assertRaisesRegex(ValueError, "Untrusted firmware job"),
+        ):
+            job_project()
+
     def test_slot_validation_uses_pool_config_prefix(self):
         with patch(
             "fw_builder.security.pool_config",
@@ -57,7 +77,7 @@ class PoolTests(unittest.TestCase):
             "home",
             "jobs",
             "work/omnibci-fw-esp32",
-            "work/omnibci-fw-esp32-v2",
+            "work/omnibci-fw-stm32-wifi",
             "work/omnibci-fw-stm32",
             "diag",
             "runner",

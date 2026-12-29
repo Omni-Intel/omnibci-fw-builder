@@ -1,12 +1,9 @@
+# Read-only history entries do not grant workflow or archive write access.
+archive_only = ["esp32-v2"]
+
 [repositories.esp32]
 name = "Omni-Intel/omnibci-fw-esp32"
 id = 1354319073
-environments = ["esp-idf-v6.1.1"]
-resources = []
-
-[repositories.esp32-v2]
-name = "Omni-Intel/omnibci-fw-esp32-v2"
-id = 1479374803
 environments = ["esp-idf-v6.1.1"]
 resources = []
 

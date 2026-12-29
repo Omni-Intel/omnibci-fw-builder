@@ -34,7 +34,7 @@ steps:
 
 只将允许发布的普通文件直接写入 `/out`。每个文件限制 32 MiB，合计 128 MiB，最多 64 个。禁止链接、嵌套目录和特殊文件。归档服务复查授权、标识、文件大小和 SHA-256，拒绝覆盖。仓库负责检查文件内容及签名。归档格式为 `<仓库标识>/archive/<名称>/<提交>/<运行号>-<尝试次数>/{build-info.json,dist/}`。基础设施元数据与仓库清单分开存储。
 
-使用 `fw-builder history --limit 20` 查看历史，`fw-builder verify <运行目录>` 复核节点副本。下载包由对应固件仓库说明校验。安装、扩容、镜像替换、升级和回退见[运维指南](deploy/README.md)。
+使用 `fw-builder history --limit 20` 查看历史，`fw-builder verify <运行目录>` 复核节点副本。[访问策略](config/access.toml)中的 `archive_only` 仅用于查询历史。原 `esp32-v2` 的归档仍可列出和校验，新建 V2 任务请使用 [esp32](https://github.com/Omni-Intel/omnibci-fw-esp32) 仓库的 `v2` 目标。下载包由对应固件仓库说明校验。安装、扩容、镜像替换、升级和回退见[运维指南](deploy/README.md)。
 
 ## 开发
 
@@ -54,7 +54,7 @@ python3 -B -m unittest discover -s tests
 
 | 仓库 | 构建环境 | 额外挂载 |
 |---|---|---|
-| esp32 / esp32-v2 | `esp-idf-v6.1.1` | 无 |
+| esp32（V0、V1、V2） | `esp-idf-v6.1.1` | 无 |
 | stm32 | `ncs-v3.4.1` | `/trust/development.toml` 只读；仅 `--with-secrets` 时挂载 `/keys` 只读 |
 | stm32-wifi | `arm-gnu-v14.2.1`、`esp-idf-v6.1.1` | 无 |
 | CH585F | `wch-riscv-gcc-v12.2.0`、`ncs-v3.4.1` | 无 |

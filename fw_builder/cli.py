@@ -30,6 +30,7 @@ from .config import (
     environment,
     image_identity,
     label,
+    load,
     pool_config,
     revision,
     version,
@@ -291,7 +292,8 @@ def main():
             print("Verified", verify(args.path.resolve())["commit"])
         elif args.action == "history":
             records = []
-            for project in PROJECTS:
+            retired = {label(name) for name in load("access").get("archive_only", [])}
+            for project in PROJECTS.keys() | retired:
                 records.extend(
                     (read_info(path.parent)["created_utc"], path.parent)
                     for path in (args.root / project / "archive").glob(

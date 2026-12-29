@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+from fw_builder import cli
 from fw_builder.archive import inventory, verify
 from fw_builder.config import PROJECTS, environment, revision
 from fw_builder.publish import receive
@@ -102,6 +103,29 @@ class ArchiveTests(unittest.TestCase):
                 p.parent.rmdir()
             else:
                 p.unlink()
+
+    def test_retired_project_history_stays_read_only(self):
+        self.assertNotIn("esp32-v2", PROJECTS)
+        self.info.update(
+            project="esp32-v2",
+            repository="Omni-Intel/omnibci-fw-esp32-v2",
+            name="v2",
+            created_utc="2026-12-29T03:31:24+00:00",
+        )
+        with self.assertRaises(KeyError):
+            self.send()
+        run = self.root / "esp32-v2/archive/v2" / self.info["commit"] / "1-1"
+        run.mkdir(parents=True)
+        self.dist.rename(run / "dist")
+        (run / "build-info.json").write_text(json.dumps(self.info), encoding="utf-8")
+        with (
+            patch("sys.argv", ["fw-builder", "history", "--root", str(self.root)]),
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+            patch("os.umask"),
+        ):
+            self.assertEqual(cli.main(), 0)
+        self.assertEqual(output.getvalue().strip(), f"{self.info['created_utc']} {run}")
+        self.assertEqual(verify(run)["files"], self.info["files"])
 
     def test_storage_and_tampering(self):
         self.send()

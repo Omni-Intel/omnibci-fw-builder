@@ -33,7 +33,7 @@
 
 - 每个 Runner 实例以锁定密码的系统账户 `github-runner` 运行。systemd 为每个实例屏蔽 `runner/instances/` 和 `runtime/` 父目录，只把本实例映射到服务内的 `/opt/omnibci-fw-builder/runtime/%i/runner`，并分别绑定 `work/` 和 `diag/`，同时将 `.path` 以只读方式覆盖，确保同 UID 兄弟实例之间无法互访凭据和工作区。
 - 归档服务（`omnibci-fw-archive@.service`）与清理服务（`omnibci-fw-retention.service`）均通过 `InaccessiblePaths` 屏蔽 `/opt/omnibci-fw-builder/keys` 和 `/opt/omnibci-fw-builder/runner`。
-- 节点授权策略默认使用包内 `config/access.toml`；若节点存在受 root 保护的 `/opt/omnibci-fw-builder/access.toml`，则优先使用该本机策略且升级时保留。
+- 节点授权策略默认使用包内 `config/access.toml`；若节点存在受 root 保护的 `/opt/omnibci-fw-builder/access.toml`，则优先使用该本机策略且升级时保留。独立 V2 仓库已停止构建，使用本机策略的节点也应移除 `[repositories.esp32-v2]`。保留 `projects/esp32-v2/archive/` 下的归档。包内 `archive_only` 只供 `history` 读取，不授予构建和写入权限，也不参与定时清理。
 
 新建的 `github-runner` 系统账户使用 `/nonexistent` 作为登记主目录，禁止登录。注册和运行时显式使用 `runtime/<slot>/home`。每次任务前后只清空本实例的 HOME、jobs 和项目工作区。Runner 无法直接访问 `projects/`，通过归档 socket 提交结果。归档和定时清理服务也无法访问 `runtime/`、`cache/`。
 
@@ -54,7 +54,7 @@ sudo ./admin status
 
 ## 共享编译缓存
 
-仅在 `config/environments.toml` 中设置 `cache = true` 的环境持久化缓存。默认四种工具链全部开启。每个项目与环境组合独立设置容量，NCS 为 `2G`，ESP-IDF、Arm GNU 和 WCH 各为 `1G`，默认 8 个目录共计 `10G`。ccache 按 `cache_max_size` 自动清理，可使用正整数加 K、M 或 G。硬链接模式关闭。增加实例不会增加缓存副本。更新配置后执行部署入口以准备新的目录。
+仅在 `config/environments.toml` 中设置 `cache = true` 的环境持久化缓存。默认四种工具链全部开启。每个项目与环境组合独立设置容量，NCS 为 `2G`，ESP-IDF、Arm GNU 和 WCH 各为 `1G`，默认 7 个目录共计 `9G`。ccache 按 `cache_max_size` 自动清理，可使用正整数加 K、M 或 G。硬链接模式关闭。增加实例不会增加缓存副本。更新配置后执行部署入口以准备新的目录。
 
 升级前先准备带 ccache 的 Arm GNU 和 WCH 镜像。Arm 使用 CMake 的 C/C++ launcher，WCH 通过 `WCH_TOOLCHAIN_BIN` 调用包装后的 GCC。`doctor` 在独立临时目录检查启用缓存的镜像能否使用 ccache。使用旧镜像时需通过 `--images` 一同更新。
 

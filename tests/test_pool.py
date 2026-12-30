@@ -76,9 +76,9 @@ class PoolTests(unittest.TestCase):
         for folder in (
             "home",
             "jobs",
-            "work/omnibci-fw-esp32",
-            "work/omnibci-fw-stm32-wifi",
-            "work/omnibci-fw-stm32",
+            "work/omnibci-fw-eeg8",
+            "work/omnibci-fw-eeg64",
+            "work/omnibci-fw-eeg32",
             "diag",
             "runner",
         ):
@@ -95,7 +95,7 @@ class PoolTests(unittest.TestCase):
         clean_slot(root)
         self.assertFalse((root / "home/scratch").exists())
         self.assertFalse((root / "jobs/scratch").exists())
-        self.assertFalse((root / "work/omnibci-fw-esp32/scratch").exists())
+        self.assertFalse((root / "work/omnibci-fw-eeg8/scratch").exists())
         self.assertTrue((root / "runner/scratch").exists())
         self.assertTrue(all(file.exists() for file in keep))
 

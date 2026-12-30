@@ -2,25 +2,25 @@
 archive_only = ["esp32-v2"]
 
 [repositories.esp32]
-name = "Omni-Intel/omnibci-fw-esp32"
+name = "Omni-Intel/omnibci-fw-eeg8"
 id = 1354319073
 environments = ["esp-idf-v6.1.1"]
 resources = []
 
 [repositories.stm32]
-name = "Omni-Intel/omnibci-fw-stm32"
+name = "Omni-Intel/omnibci-fw-eeg32"
 id = 1392090406
 environments = ["ncs-v3.4.1"]
 resources = ["development-keys", "development-trust"]
 
 [repositories.stm32-wifi]
-name = "Omni-Intel/omnibci-fw-stm32-wifi"
+name = "Omni-Intel/omnibci-fw-eeg64"
 id = 1453665496
 environments = ["arm-gnu-v14.2.1", "esp-idf-v6.1.1"]
 resources = []
 
 [repositories.ch585f]
-name = "Omni-Intel/omnibci-fw-CH585F"
+name = "Omni-Intel/omnibci-fw-emg8"
 id = 1426545992
 environments = ["wch-riscv-gcc-v12.2.0", "ncs-v3.4.1"]
 resources = []
